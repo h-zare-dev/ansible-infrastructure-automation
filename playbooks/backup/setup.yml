@@ -1,0 +1,84 @@
+---
+- name: Configure encrypted controller backups
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+
+  vars_files:
+    - ../vars/controller-backup.yml
+
+  vars_prompt:
+    - name: controller_setup_password
+      prompt: Recovery password (16+ characters; blank keeps existing)
+      private: true
+      default: ""
+    - name: controller_setup_confirm
+      prompt: Confirm new recovery password (blank if unchanged)
+      private: true
+      default: ""
+    - name: controller_setup_token
+      prompt: Telegram bot token (blank keeps existing)
+      private: true
+      default: ""
+    - name: controller_setup_chat
+      prompt: Telegram backup chat ID (blank keeps existing)
+      private: false
+      default: ""
+    - name: controller_setup_owner
+      prompt: Authorized Telegram user ID for forwarded restores (blank uses private chat ID or existing)
+      private: false
+      default: ""
+    - name: controller_setup_schedule
+      prompt: Daily backup time UTC HH:MM (blank keeps existing or uses 03:00)
+      private: false
+      default: ""
+    - name: controller_setup_send
+      prompt: Create, verify and send initial encrypted backup now (yes/no)
+      private: false
+      default: "yes"
+
+  tasks:
+    - name: Preflight the local controller path
+      ansible.builtin.command:
+        argv: "{{ controller_workflow_argv + ['list'] }}"
+      changed_when: false
+
+    - name: Install local backup prerequisites
+      ansible.builtin.apt:
+        name:
+          - age
+          - python3-pexpect
+          - openssh-client
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      when: not ansible_check_mode
+
+    - name: Save backup configuration and optionally send first backup
+      ansible.builtin.command:
+        argv: "{{ controller_workflow_argv + ['setup'] }}"
+        stdin: >-
+          {{
+            {
+              'password': controller_setup_password,
+              'confirm': controller_setup_confirm,
+              'bot_token': controller_setup_token,
+              'chat_id': controller_setup_chat,
+              'owner_id': controller_setup_owner,
+              'schedule': controller_setup_schedule,
+              'initial_backup': controller_setup_send | bool
+            } | to_json
+          }}
+      register: controller_setup_result
+      no_log: true
+      changed_when: controller_setup_result.rc == 0
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Report setup outcome without credentials
+      ansible.builtin.assert:
+        that: controller_setup_result.rc == 0
+        fail_msg: "{{ controller_setup_result.stderr | default('Backup setup failed.') }}"
+        success_msg: "{{ controller_setup_result.stdout }}"
+      when: not ansible_check_mode

@@ -25,7 +25,7 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-  git python3 python3-venv python3-pip openssh-client age ca-certificates
+  git python3 python3-venv python3-pip openssh-client age python3-pexpect ca-certificates
 
 if [[ ! -e "$repository_dir" ]]; then
   git clone --branch main --single-branch "$repository_url" "$repository_dir"
@@ -65,7 +65,38 @@ for program in ansible-playbook ansible-vault ansible-galaxy ansible-inventory; 
 done
 
 export PATH="$venv/bin:$PATH"
-export ANSIBLE_VAULT_PASSWORD_FILE="/root/.ansible/vault_pass"
+# Restore must work before the Vault password file exists.
+unset ANSIBLE_VAULT_PASSWORD_FILE ANSIBLE_VAULT_IDENTITY_LIST ANSIBLE_VAULT_ENCRYPT_IDENTITY
+export ANSIBLE_CONFIG="$repository_dir/ansible.cfg"
 cd "$repository_dir"
-echo "Installed Git, Ansible, collections and age. Starting local-only setup."
-exec python3 scripts/controller_manager.py --vault-binary "$venv/bin/ansible-vault" install
+install -d -m 0700 recovery
+echo "Ansible Controller Installer"
+echo "1) Fresh installation"
+echo "2) Restore from local backup or Telegram"
+echo "3) Exit"
+read -r -p "Choose [1/2/3]: " choice
+case "$choice" in
+  1)
+    /usr/bin/python3 scripts/controller_workflow.py fresh
+    read -r -p "Configure encrypted backups now? [y/N]: " configure
+    if [[ "$configure" == y || "$configure" == Y ]]; then
+      ansible-playbook -i localhost, playbooks/backup/setup.yml
+    fi
+    ;;
+  2) ansible-playbook -i localhost, playbooks/backup/restore.yml ;;
+  3) exit 0 ;;
+  *) echo "Invalid option." >&2; exit 1 ;;
+esac
+# New login sessions get the restored Vault path without re-entering secrets.
+# Preserve any existing administrator-provided profile fragment.
+profile=/etc/profile.d/ansible-controller-vault.sh
+if [[ ! -e "$profile" && ! -L "$profile" ]]; then
+  (umask 022; set -o noclobber; cat > "$profile" <<'PROFILE'
+if [ "$(id -u)" -eq 0 ] && [ -f /root/.ansible/vault_pass ] && [ -z "${ANSIBLE_VAULT_PASSWORD_FILE:-}" ]; then
+    export ANSIBLE_VAULT_PASSWORD_FILE=/root/.ansible/vault_pass
+fi
+PROFILE
+  )
+fi
+echo "Controller ready. Use the playbooks/backup/ commands for backup management."
+echo "For the current shell, if needed: export ANSIBLE_VAULT_PASSWORD_FILE=/root/.ansible/vault_pass"

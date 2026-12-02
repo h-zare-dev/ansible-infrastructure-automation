@@ -1,0 +1,21 @@
+---
+- name: Show controller backup status and recent history
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+
+  vars_files:
+    - ../vars/controller-backup.yml
+
+  tasks:
+    - name: Read local backup configuration, timer and history
+      ansible.builtin.command:
+        argv: "{{ controller_workflow_argv + ['status'] }}"
+      register: controller_backup_status
+      changed_when: false
+      check_mode: false
+
+    - name: Show sanitized backup status
+      ansible.builtin.debug:
+        msg: "{{ controller_backup_status.stdout | from_json }}"

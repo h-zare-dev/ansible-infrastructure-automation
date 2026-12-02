@@ -1,0 +1,17 @@
+---
+- name: Disable automatic encrypted controller backups
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+
+  vars_files:
+    - ../vars/controller-backup.yml
+
+  tasks:
+    - name: Disable only the controller backup timer
+      ansible.builtin.command:
+        argv: "{{ controller_workflow_argv + ['disable'] }}"
+      register: controller_timer_disable
+      changed_when: controller_timer_disable.stdout == 'changed'
+      when: not ansible_check_mode

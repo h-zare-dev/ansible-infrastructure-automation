@@ -56,11 +56,13 @@ python3 -m unittest discover -s tests/release -p 'test_operational_hardening.py'
 
 echo
 echo "==> Testing controller install, encrypted backup and restore fixtures"
-python3 -m unittest discover -s tests/release -p 'test_controller_recovery.py' -v
+python3 -m unittest discover -s tests/release -p 'test_controller_*.py' -v
 
 echo
 echo "==> Checking Ubuntu controller installer shell syntax"
 bash -n scripts/install-controller.sh
+bash -n install.sh
+bash -n tests/release/controller_workflow_playbooks.sh
 
 echo
 echo "==> Checking automatic Bootstrap marker and discovery contracts"
