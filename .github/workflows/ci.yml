@@ -10,7 +10,6 @@ name: CI
     branches:
       - development
       - main
-      - feature/controller-backup-workflow
   workflow_dispatch:
 
 permissions:
