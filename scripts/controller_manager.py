@@ -124,6 +124,24 @@ def run_checked(args, *, env=None, input_data=None):
     return result.stdout
 
 
+def run_vault(paths, vault_binary, action, *args):
+    """Use only the intended controller password, never ambient Vault identities."""
+    with tempfile.TemporaryDirectory(prefix="controller-vault-",
+                                         dir=paths.work_dir) as tmp:
+        config = Path(tmp) / "ansible.cfg"
+        config.write_text("[defaults]\n", encoding="utf-8")
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith("ANSIBLE_")}
+        env["ANSIBLE_CONFIG"] = str(config)
+        env["PAGER"] = "cat"
+        # Keep the default identity for compatibility with ordinary playbooks.
+        argv = [vault_binary, action, "--vault-id",
+                "default@" + str(paths.home / ".ansible/vault_pass")]
+        if action == "encrypt":
+            argv += ["--encrypt-vault-id", "default"]
+        return run_checked(argv + list(args), env=env)
+
+
 def git_version(paths):
     try:
         branch = run_checked(["git", "-C", str(paths.repository),
@@ -413,9 +431,8 @@ def fresh(paths, *, vault_binary, ssh_keygen="ssh-keygen"):
                      (vault_pass + "\n").encode(), 0o600)
         encrypted = Path(tmp) / "vault.encrypted"
         try:
-            run_checked([vault_binary, "encrypt",
-                         "--vault-password-file", str(paths.home / ".ansible/vault_pass"),
-                         "--output", str(encrypted), str(clear)])
+            run_vault(paths, vault_binary, "encrypt",
+                      "--output", str(encrypted), str(clear))
             atomic_bytes(paths.target("inventory/group_vars/all/vault.yml"),
                          encrypted.read_bytes(), 0o600)
             atomic_bytes(paths.target("inventory/hosts.ini"), inventory, 0o644)
@@ -452,9 +469,8 @@ def repair(paths, *, vault_binary="ansible-vault"):
         require_regular(paths.target(name))
     if paths.target("inventory/group_vars/all/vault.yml").read_bytes()[:15] != b"$ANSIBLE_VAULT;":
         raise BackupError("Vault file is not encrypted")
-    run_checked([vault_binary, "view", "--vault-password-file",
-                 str(paths.home / ".ansible/vault_pass"),
-                 str(paths.target("inventory/group_vars/all/vault.yml"))])
+    run_vault(paths, vault_binary, "view",
+              str(paths.target("inventory/group_vars/all/vault.yml")))
     pub = run_checked(["ssh-keygen", "-y", "-f",
                        str(paths.home / ".ssh/ansible_ssh_key")]).decode().split()
     actual = (paths.home / ".ssh/ansible_ssh_key.pub").read_text().split()

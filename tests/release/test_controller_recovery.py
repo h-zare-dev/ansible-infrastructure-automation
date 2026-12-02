@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -137,19 +138,61 @@ class ControllerRecoveryTests(unittest.TestCase):
         prompts = iter(["example.invalid", ""])
         passwords = iter(["initial-pass", "sudo-pass", "test-cf-token",
                           "test-api-key", "new-strong-vault-pass", "new-strong-vault-pass"])
-        with mock.patch("builtins.input", side_effect=lambda *args: next(prompts)), \
+        old_pass = Path(self.tmp.name) / "old-vault-pass"
+        old_pass.write_text("unrelated-fixture-password\n")
+        old_pass.chmod(0o600)
+        old_config = Path(self.tmp.name) / "ambient.cfg"
+        old_config.write_text(
+            "[defaults]\nvault_password_file = " + str(old_pass) +
+            "\nvault_identity_list = old@" + str(old_pass) + "\n")
+        ambient = {
+            "ANSIBLE_CONFIG": str(old_config),
+            "ANSIBLE_VAULT_PASSWORD_FILE": str(old_pass),
+            "ANSIBLE_VAULT_IDENTITY_LIST": "old@" + str(old_pass),
+            "ANSIBLE_VAULT_ENCRYPT_IDENTITY": "old",
+            "ANSIBLE_VAULT_ID_MATCH": "true",
+        }
+        with mock.patch.dict(os.environ, ambient), \
+             mock.patch("builtins.input", side_effect=lambda *args: next(prompts)), \
              mock.patch.object(ctl.getpass, "getpass",
                                side_effect=lambda *args: next(passwords)), \
              redirect_stdout(io.StringIO()):
             ctl.fresh(new_paths, vault_binary="ansible-vault")
+            ctl.repair(new_paths, vault_binary="ansible-vault")
+            self.assertEqual(os.environ["ANSIBLE_CONFIG"], str(old_config))
+            self.assertEqual(os.environ["ANSIBLE_VAULT_PASSWORD_FILE"], str(old_pass))
         self.assertTrue(new_paths.target("inventory/group_vars/all/vault.yml")
                         .read_bytes().startswith(b"$ANSIBLE_VAULT;"))
         self.assertEqual(new_paths.target("credentials/vault_pass").read_text(),
                          "new-strong-vault-pass\n")
         self.assertTrue(new_paths.target("ssh/ansible_ssh_key").exists())
         self.assertTrue((new_paths.home / ".ssh/config").exists())
-        self.assertNotIn(b"test-cf-token",
-                         new_paths.target("inventory/group_vars/all/vault.yml").read_bytes())
+        vault = new_paths.target("inventory/group_vars/all/vault.yml")
+        self.assertNotIn(b"test-cf-token", vault.read_bytes())
+        # Independently decrypt via the normal CLI, not the helper under test.
+        clean_config = Path(self.tmp.name) / "clean.cfg"
+        clean_config.write_text("[defaults]\n")
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith("ANSIBLE_")}
+        env.update(ANSIBLE_CONFIG=str(clean_config), PAGER="cat")
+        password_file = new_paths.target("credentials/vault_pass")
+        decrypted = subprocess.run(
+            ["ansible-vault", "view", "--vault-password-file",
+             str(password_file), str(vault)],
+            env=env, capture_output=True, check=True).stdout
+        self.assertEqual(json.loads(decrypted)["vault_cf_api_token"], "test-cf-token")
+        wrong = subprocess.run(
+            ["ansible-vault", "view", "--vault-password-file",
+             str(old_pass), str(vault)],
+            env=env, capture_output=True, check=False)
+        self.assertNotEqual(wrong.returncode, 0)
+        # Repair must not pass with the wrong on-disk password even when an
+        # ambient identity has the correct password.
+        old_pass.write_bytes(password_file.read_bytes())
+        password_file.write_text("incorrect-fixture-password\n")
+        with mock.patch.dict(os.environ, ambient), \
+             self.assertRaisesRegex(ctl.BackupError, "ansible-vault"):
+            ctl.repair(new_paths, vault_binary="ansible-vault")
 
 
 if __name__ == "__main__":
