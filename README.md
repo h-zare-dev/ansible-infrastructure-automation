@@ -441,7 +441,7 @@ All tracked playbooks and their invocation contracts are summarized below. Host 
 | `playbooks/operations/security-updates.yml` | `all` | Configure unattended security updates | Optional `--limit SERVER_NAME` |
 | `playbooks/operations/optimize.yml` | `common` by default | Explicit host network optimization | `-e optimize_hosts=GROUP_OR_HOST`; check-mode `--check --diff` |
 | `playbooks/operations/ping-control.yml` | `all` | Control IPv4 Ping replies | **Explicitly specify** `-e ping_action=block` or `allow` |
-| `playbooks/operations/show-pasarguard-certificate.yml` | `pasarguard_nodes` | Display X.509 certificate and validity directly from a node | `--limit SERVER_NAME` |
+| `playbooks/operations/show-pasarguard-certificate.yml` | `pasarguard_nodes` | Display primary inventory IPv4, X.509 certificate and validity directly from a node | `--limit SERVER_NAME` |
 
 `--limit` narrows eligible hosts; it does not add a server to a functional group.
 The forwarding tool continues to be managed by the `port_forward_manager`
@@ -779,13 +779,18 @@ The installer task includes an API key, so only that task uses `no_log: true`
 to protect its command and output. Normal installation/configuration tasks
 remain visible, and state checks prevent repeated installation.
 
-**Show the certificate directly from a node** (public PEM, dates and SHA256
-fingerprint; no controller-side file is created):
+**Show the certificate directly from a node** (primary inventory IPv4, public PEM,
+dates and SHA256 fingerprint; no controller-side file is created):
 
 ```bash
 ansible-playbook playbooks/operations/show-pasarguard-certificate.yml \
   --limit SERVER_NAME
 ```
+
+The displayed primary IPv4 is the node's configured `ansible_host` (the same
+address used by the Cloudflare A record). Secondary addresses and IPv6 are not
+enumerated. If `ansible_host` is not an IPv4 literal, the output reports it as
+unavailable rather than guessing or resolving another address.
 
 The default remote path, shared with the PasarGuard role, is
 `/var/lib/pg-node/certs/ssl_cert.pem`. If a node uses another location,

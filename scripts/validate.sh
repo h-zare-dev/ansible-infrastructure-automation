@@ -111,6 +111,7 @@ pem_lines = lines[start + 1:end]
 assert pem_lines, "Missing certificate Base64 body"
 assert all(re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", line) for line in pem_lines), "Malformed PEM body"
 assert all(len(line) <= 64 for line in pem_lines), "Unexpected PEM line length"
+assert lines.count("Primary IPv4: 192.0.2.10") == 1, "Missing or duplicate primary inventory IPv4"
 assert "sha256 Fingerprint=" in plain, "Missing SHA256 metadata"
 assert "notBefore=" in plain and "notAfter=" in plain, "Missing validity metadata"
 assert r"\n" not in "\n".join(lines[start:end + 1]), "Escaped newlines in certificate block"
