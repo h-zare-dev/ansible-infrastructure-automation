@@ -132,7 +132,12 @@ own repo, home, state, config and uniquely named timer. The source fixture
 repo uses a local main branch, not the real production repository.
 CI uses real age, real Vault/SSH, simulated Telegram Bot API responses and
 the seven Ansible entrypoints, including a real timer on a disposable runner.
-The pinned installer is also exercised interactively in a raw Ubuntu container
-using a dummy encrypted archive and the tested PR snapshot.
+The recovery CI job uses the same pinned Ansible version as the production
+installer, on Python 3.13. The pinned installer is also exercised interactively
+in a raw Ubuntu 26.04 container using a dummy encrypted archive and the tested
+PR snapshot. Only unrelated development PRs on the conservative path allowlist
+skip this raw installer smoke test; all recovery fixtures, seven public
+playbooks and the isolated timer still run. Protected-branch pushes, promotion
+PRs, manual runs and controller-related or unknown changes retain the raw test.
 Live Telegram credentials and end-to-end provisioning on an actual new
 production controller remain operator-only.
