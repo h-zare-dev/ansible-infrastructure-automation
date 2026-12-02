@@ -31,4 +31,7 @@
       changed_when: controller_restored_timer.stdout == 'changed'
       when:
         - not ansible_check_mode
-        - controller_enable_after_restore | default(controller_enable_prompt.user_input | default('no')) | bool
+        - >-
+          (controller_enable_after_restore | default(controller_enable_prompt.user_input | default(''))
+          | string | regex_replace(controller_paste_marker_pattern, '') | trim | lower)
+          in ['yes', 'y', 'true', '1', 'on']

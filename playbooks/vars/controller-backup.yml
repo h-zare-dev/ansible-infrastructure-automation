@@ -5,3 +5,6 @@ controller_workflow_argv: >-
     ['/usr/bin/python3', playbook_dir ~ '/../../scripts/controller_workflow.py']
     + (['--lab', controller_backup_lab] if controller_backup_lab | default('') else [])
   }}
+
+# Known terminal bracketed-paste delimiters; never trim the recovery password.
+controller_paste_marker_pattern: '\x1b\[20[01]~'

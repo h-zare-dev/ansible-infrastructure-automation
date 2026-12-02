@@ -64,7 +64,14 @@ running install.sh). The installer sets the restored Vault password path for
 new root login sessions; for the current shell it prints the export command.
 The installer or restore.yml lists local archives and
 accepts a number, custom path or blank for newest. No recovery key file is
-needed. For Telegram restore choose:
+needed. Restore and Verify share a numbered source menu: 1 = local (default),
+2 = latest pinned Telegram backup, 3 = forwarded Telegram backup. The
+existing source names remain accepted, including the noninteractive
+controller_recovery_source extra variable. Pressing Enter at the automatic
+backup question leaves the timer disabled. Pasted routing values and tokens
+are normalized; recovery password whitespace is preserved.
+
+For Telegram restore choose:
 
 - telegram-latest: supply bot token and backup chat ID; fetch the latest
   pinned backup document in the dedicated chat. The bot tries to pin each

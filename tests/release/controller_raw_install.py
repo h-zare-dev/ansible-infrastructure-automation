@@ -12,8 +12,8 @@ try:
     shutil.copyfile("/fixture/backup.tar.gz.age", target)
     target.chmod(0o600)
     child.sendline("2")
-    child.expect("Source: local, telegram-latest, or telegram-forward")
-    child.sendline("local")
+    child.expect_exact("Choose recovery source [1]")
+    child.sendline("1")
     child.expect("Choose archive number or path")
     child.sendline("1")
     child.expect("Recovery password")
@@ -21,8 +21,9 @@ try:
     child.expect("Type RESTORE to authorize")
     child.sendline("RESTORE")
     child.expect("Enable automatic daily backup")
-    child.sendline("no")
+    child.sendline("")
     child.expect(pexpect.EOF)
+    assert "bool" + " filter coerced invalid value" not in child.before
     child.close()
     assert child.exitstatus == 0, "Installer failed"
 finally:
