@@ -9,6 +9,12 @@
   vars_files:
     - ../../roles/pasarguard/defaults/main.yml
   tasks:
+    - name: Resolve primary inventory IPv4 for certificate display
+      ansible.builtin.set_fact:
+        pasarguard_certificate_primary_ipv4: "{{ ansible_host | default('') }}"
+        cacheable: false
+      changed_when: false
+
     - name: Inspect remote PasarGuard certificate file
       ansible.builtin.stat:
         path: "{{ pasarguard_cert_path }}"
