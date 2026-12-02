@@ -259,7 +259,9 @@ jobs:
       github.head_ref == 'feature/floatip-latest-stable-release' ||
       github.head_ref == 'fix/controller-vault-identity-isolation' ||
       github.head_ref == 'feature/controller-backup-workflow' ||
-      github.ref == 'refs/heads/feature/controller-backup-workflow'
+      github.ref == 'refs/heads/feature/controller-backup-workflow' ||
+      github.head_ref == 'fix/controller-recovery-prompts' ||
+      github.ref == 'refs/heads/fix/controller-recovery-prompts'
 
     steps:
       - name: Checkout repository
@@ -326,7 +328,9 @@ jobs:
                 "${GITHUB_HEAD_REF:-}" == "feature/floatip-latest-stable-release" ||
                 "${GITHUB_HEAD_REF:-}" == "fix/controller-vault-identity-isolation" ||
                 "${GITHUB_HEAD_REF:-}" == "feature/controller-backup-workflow" ||
-                "$GITHUB_REF" == "refs/heads/feature/controller-backup-workflow" ]]; then
+                "$GITHUB_REF" == "refs/heads/feature/controller-backup-workflow" ||
+                "${GITHUB_HEAD_REF:-}" == "fix/controller-recovery-prompts" ||
+                "$GITHUB_REF" == "refs/heads/fix/controller-recovery-prompts" ]]; then
             require_release=true
           fi
 

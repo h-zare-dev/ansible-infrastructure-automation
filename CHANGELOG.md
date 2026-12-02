@@ -7,6 +7,9 @@ The project follows Semantic Versioning for published releases.
 ## [Unreleased]
 
 ### Production controller encrypted backup and disaster recovery
+- Add a numbered Restore/Verify source menu, normalize terminal paste delimiters
+  without trimming recovery passwords, and make the default no-timer choice
+  explicit without deprecated boolean coercion. Exercise prompt paths in CI.
 - Consolidate management into seven public backup playbooks, with interactive
   setup, unified status/history and explicit automatic-backup enable/disable.
 - Use standard age passphrase encryption for format-2 backups, including

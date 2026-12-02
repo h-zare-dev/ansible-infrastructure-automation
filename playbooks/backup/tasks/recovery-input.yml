@@ -1,17 +1,30 @@
 ---
 - name: Select recovery source
   ansible.builtin.pause:
-    prompt: "Source: local, telegram-latest, or telegram-forward [local]"
+    prompt: |-
+      1) Local backup
+      2) Telegram - latest pinned backup
+      3) Telegram - forward a backup to the bot
+      Choose recovery source [1]
   register: controller_source_prompt
   when: controller_recovery_source is not defined
 
+- name: Normalize recovery source input
+  ansible.builtin.set_fact:
+    controller_source_choice: >-
+      {{
+        controller_recovery_source | default(controller_source_prompt.user_input | default(''))
+        | string | regex_replace(controller_paste_marker_pattern, '') | trim | lower | default('1', true)
+      }}
+
 - name: Resolve recovery source
   ansible.builtin.set_fact:
-    controller_selected_source: "{{ controller_recovery_source | default(controller_source_prompt.user_input | default('')) | default('local', true) }}"
+    controller_selected_source: "{{ {'1': 'local', '2': 'telegram-latest', '3': 'telegram-forward'}.get(controller_source_choice | string, controller_source_choice) }}"
 
 - name: Validate recovery source
   ansible.builtin.assert:
     that: controller_selected_source in ['local', 'telegram-latest', 'telegram-forward']
+    fail_msg: "Invalid recovery source. Choose 1 (local), 2 (latest Telegram), or 3 (forward from Telegram)."
 
 - name: Discover local recovery files
   ansible.builtin.command:
@@ -87,12 +100,18 @@
       {{
         {
           'source': controller_selected_source,
-          'archive': controller_recovery_archive | default(controller_archive_prompt.user_input | default('')),
-          'bot_token': controller_recovery_token | default(controller_token_prompt.user_input | default('')),
-          'chat_id': controller_recovery_chat | default(controller_chat_prompt.user_input | default('')),
-          'owner_id': controller_recovery_owner | default(controller_owner_prompt.user_input | default('')),
-          'password': controller_recovery_password | default(controller_password_prompt.user_input | default('')),
-          'confirm': controller_restore_confirmation | default(controller_confirm_prompt.user_input | default(''))
+          'archive': (controller_recovery_archive | default(controller_archive_prompt.user_input | default('')) | string
+            | regex_replace(controller_paste_marker_pattern, '') | trim),
+          'bot_token': (controller_recovery_token | default(controller_token_prompt.user_input | default('')) | string
+            | regex_replace(controller_paste_marker_pattern, '') | trim),
+          'chat_id': (controller_recovery_chat | default(controller_chat_prompt.user_input | default('')) | string
+            | regex_replace(controller_paste_marker_pattern, '') | trim),
+          'owner_id': (controller_recovery_owner | default(controller_owner_prompt.user_input | default('')) | string
+            | regex_replace(controller_paste_marker_pattern, '') | trim),
+          'password': (controller_recovery_password | default(controller_password_prompt.user_input | default('')) | string
+            | regex_replace(controller_paste_marker_pattern, '')),
+          'confirm': (controller_restore_confirmation | default(controller_confirm_prompt.user_input | default('')) | string
+            | regex_replace(controller_paste_marker_pattern, '') | trim)
         } | to_json
       }}
   register: controller_recovery_result
