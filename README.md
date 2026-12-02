@@ -6,7 +6,7 @@ This repository uses focused Ansible roles for SSH access, DNS and baseline Linu
 
 The project is designed around two distinct workflows:
 
-1. **Initial server onboarding** — update the host, install baseline operational tooling, establish SSH access, create a Cloudflare DNS record, and update controller SSH shortcuts.
+1. **Initial server onboarding** — establish SSH access, create a Cloudflare DNS record, update controller SSH shortcuts, and run the controlled system update last. Baseline operational tooling is installed by `site.yml`.
 2. **Ongoing desired-state management** — repeatedly apply configuration safely and idempotently.
 
 Ongoing fleet system upgrades, security-update policy, ICMP control, and optimization remain explicit operational actions. Bootstrap is the intentional exception for system updates: it runs `system_update` once during onboarding with reboot-on-required enabled.
@@ -41,10 +41,10 @@ A fresh Ubuntu controller can be installed from the repository with
 - Controlled rolling system upgrades with automatic reboot detection
 - Automatic security patching with `unattended-upgrades`
 - Automatic reboot disabled for unattended security updates
-- Independent operational playbooks for system updates, security updates, ping control, Port Forward Manager, and native network optimization
+- Independent operational playbooks for system updates, security updates, ping control, certificate inspection, and native network optimization; Port Forward Manager is managed by `site.yml`
 - Pinned Ookla Speedtest CLI installation on supported hosts
 - Latest stable `floatip-manager` GitHub Release installation on detected Hetzner hosts, with a pinned fallback until the first release
-- Dedicated `port_forward_nodes` group for pinned native nftables v2 forwarding, DNS refresh service/timer installation, and legacy-safe coexistence
+- Dedicated `port_forward_nodes` group for latest-stable native nftables v2 forwarding, DNS refresh service/timer installation, and legacy-safe coexistence
 - RAM-aware, non-regressive BBR/conntrack/TCP tuning with Ansible check-mode support
 - Ansible Vault integration for secrets and environment-specific values
 - Public repository sanitization for safe portfolio use
@@ -61,13 +61,17 @@ ansible-infrastructure-automation/
 ├── .yamllint
 ├── AGENTS.md
 ├── ansible.cfg
+├── install.sh
+├── callback_plugins/
+│   ├── pasarguard_certificate_output.py
+│   └── quiet_bootstrap_auth.py
 ├── requirements-dev.txt
 ├── requirements.yml
 ├── docs/
 │   ├── native-vpn-optimization.md
 │   ├── auto-bootstrap.md
 │   ├── operational-hardening.md
-│   └── native-vpn-optimization.md
+│   └── controller-recovery.md
 ├── inventory/
 │   ├── hosts.example.ini
 │   └── group_vars/
@@ -79,6 +83,8 @@ ansible-infrastructure-automation/
 │   ├── bootstrap.yml
 │   ├── bootstrap-auto.yml
 │   ├── site.yml
+│   ├── backup/                 # Seven public local backup playbooks
+│   ├── vars/
 │   └── operations/
 │       ├── optimize.yml
 │       ├── ping-control.yml
@@ -93,6 +99,11 @@ ansible-infrastructure-automation/
 │   ├── core_roles/
 │   └── release_system/
 ├── scripts/
+│   ├── ci-controller-raw-required.py
+│   ├── controller_manager.py
+│   ├── controller_workflow.py
+│   ├── controller-aliases.yml
+│   ├── install-controller.sh
 │   ├── extract-release-notes.py
 │   ├── full-release-qualification.sh
 │   └── validate.sh
@@ -102,6 +113,7 @@ ansible-infrastructure-automation/
     ├── abuse_firewall/
     ├── base_packages/
     ├── cloudflare_dns/
+    ├── controller_backup/
     ├── controller_known_hosts/
     ├── controller_ssh_config/
     ├── dns_resolver/
@@ -390,7 +402,7 @@ This supports both cases:
 
 1. **All managed servers** — gathers facts once, then runs `ssh_security`, `controller_ssh_config`, `cloudflare_dns`, `hostname`, `dns_resolver`, `base_packages`, `speedtest_cli`, `floatip_manager`, and `monitoring` in that order. `floatip_manager` is conditional on Hetzner detection. Controller SSH shortcuts and monitoring targets are generated on the controller.
 2. **`pasarguard_nodes`** — sets `gather_facts: false` and runs `docker`, `pasarguard`, and `pasarguard_watchdog`, followed by `abuse_firewall` only for hosts also in `abuse_protected`.
-3. **`port_forward_nodes`** — gathers facts and runs only `port_forward_manager` on group members. It installs and enables the forwarding tool but does not apply forwarding rules.
+3. **`port_forward_nodes`** — gathers facts and runs only `port_forward_manager` on group members. It installs the forwarding CLI and units without enabling or starting them or applying forwarding rules; existing service states are preserved.
 
 An inventory host runs only the plays whose host groups include it. `all` includes inventory hosts without requiring an explicit `[all]` section. DNS resolver configuration belongs to `dns_resolver`; the native `optimization` role deliberately leaves DNS untouched.
 
@@ -669,7 +681,7 @@ The public half is read from the controller path referenced by `vault_ssh_public
 
 ## Ookla Speedtest CLI
 
-`speedtest_cli` installs Ookla Speedtest CLI version `1.2.0` at `/usr/local/bin/speedtest` from the pinned role defaults. The archive is cached under `/var/cache/ookla-speedtest/<version>`. The current role intentionally validates `x86_64`; unsupported architectures fail clearly instead of silently installing the wrong binary.
+`speedtest_cli` installs Ookla Speedtest CLI version `1.2.0` at `/usr/local/bin/speedtest` from the pinned role defaults. The archive is cached at `/var/cache/ookla-speedtest/ookla-speedtest-<version>-linux-x86_64.tgz` and extracted into `/var/cache/ookla-speedtest/<version>/`. The role accepts the vendor build suffix (for example `1.2.0.84`) and skips all cache and network operations when the installed version matches. Otherwise, a matching SHA-256 permits offline cache reuse; missing or invalid archives are downloaded with TLS and checksum verification. The extracted version is verified before installation. Supply the corresponding `speedtest_cli_archive_sha256` when pinning a different release or custom archive. The current role intentionally validates `x86_64`; unsupported architectures fail clearly instead of silently installing the wrong binary.
 
 ## Floating IP Manager
 
@@ -929,7 +941,7 @@ Never commit:
 
 The repository has a curated `CHANGELOG.md` and a manual publication workflow in `.github/workflows/release.yml`. Releases are **not** deployments to production hosts.
 
-To publish a subsequent version after the current `v1.1.0`, first update `CHANGELOG.md` with a matching header such as `## [1.1.1] - YYYY-MM-DD`, review/merge the change through `development`, and promote it to `main` after Full Release Qualification succeeds. Then, in GitHub **Actions → Release → Run workflow**, select **main** and provide the version (for example `v1.1.1`). The workflow extracts that changelog entry, checks for an existing release, and creates the tag and release from `main`.
+To publish a version, first update `CHANGELOG.md` with a matching header such as `## [1.2.0] - YYYY-MM-DD`, review/merge the change through `development`, and promote it to `main` after Full Release Qualification succeeds. Wait for the CI run on the merged `main` commit to pass as well. Then, in GitHub **Actions → Release → Run workflow**, select **main** and provide the version (for example `v1.2.0`). The workflow extracts that changelog entry, checks for an existing release, and creates the tag and release from `main`. Keep `main` unchanged between qualification and publication.
 
 Do not rerun publication for an existing tag/version expecting to overwrite it, and do not run it from `development`. Published tags such as `v1.0.0` and `v1.1.0` remain fixed even when newer changes reach `main`. The nftables-only installer was merged after `v1.1.0`; it does not retroactively change that release.
 

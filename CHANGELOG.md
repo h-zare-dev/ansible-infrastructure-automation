@@ -6,6 +6,41 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-02
+
+Adds encrypted controller disaster recovery, safer automatic fleet onboarding,
+native nftables tooling, offline-safe Speedtest installation and streamlined CI.
+
+### Native forwarding and FloatIP tooling
+- Install only the native nftables v2 CLI and units on fresh forwarding hosts;
+  preserve existing legacy iptables tooling and live rules on legacy hosts.
+- Resolve the latest stable Port Forward Manager release consistently per play;
+  install DNS refresh service and timer without activating forwarding or timers.
+- Resolve the latest stable FloatIP Manager release once per play for detected
+  Hetzner hosts, with a pinned fallback only if no stable release exists.
+  Replace the executable when its selected reference changes, without invoking
+  the tool or modifying live networking.
+
+### Bootstrap and maintenance safety
+- Add inventory-wide automatic Bootstrap discovery with completion markers,
+  key-first authentication, verified partial-host recovery and parallel onboarding.
+- Run system updates last during Bootstrap, after flushing SSH handlers and
+  verifying reconnection; clear the controller known_hosts file at Bootstrap start
+  as documented, with the associated host-trust tradeoff.
+- Add conservative BIOS GRUB target preflight before Debian APT upgrades;
+  refuse ambiguous boot-device repairs and retain bounded APT lock waits.
+- Require Gitleaks and preserve the protected-branch CI Gate.
+
+### Speedtest and CI
+- Skip all archive and network work when the pinned Ookla version is installed.
+  Reuse verified SHA-256 cache archives offline; enforce checksum and TLS
+  validation on required downloads and verify the extracted version.
+- Standardize recovery CI on Ansible Core 2.21.5 and Python 3.13, remove duplicate
+  recovery fixture runs, cache Python downloads and conditionally skip only the
+  raw Ubuntu installer smoke test for allowlisted unrelated development PRs.
+  Keep seven backup playbooks, real recovery fixtures, timer checks, secret scan
+  and core Molecule mandatory; preserve full qualification on main promotions.
+
 ### Production controller encrypted backup and disaster recovery
 - Lower the recovery password minimum to 12 characters; retain age encryption,
   all other password checks and the recommendation for a strong passphrase.
@@ -22,14 +57,14 @@ The project follows Semantic Versioning for published releases.
   ignored recovery directory and isolated lab timer integration tests.
 - Isolate Fresh and Repair Vault commands from ambient Ansible config and
   Vault identities; verify the intended password in real CLI regressions.
-- Add a standalone Ubuntu controller installer with Fresh, Restore and
-  Repair modes, pinned Ansible Core and Galaxy collections, and clean-main
-  checkout safety.
-- Back up five required Production-only private files (including Vault
-  password file) as a manifest-verified age-encrypted archive, with optional
-  confirmed Telegram delivery and a daily systemd timer.
-- Keep age private recovery identity OFF the encrypted archive, refuse
-  destructive restores, and regenerate SSH aliases locally from Inventory.
+- Add a standalone Ubuntu controller installer with Fresh and Restore choices,
+  pinned Ansible Core and Galaxy collections, and clean-main checkout safety.
+- Back up six required format-2 payload entries (including Vault password and
+  backup settings) with manifest verification, optional confirmed Telegram
+  delivery and a daily systemd timer.
+- Keep the recovery password outside the archive, refuse destructive restores,
+  and regenerate SSH aliases locally from Inventory. Legacy key-encrypted
+  backups still require their original recovery identity and tooling.
 - Add isolated real-age cryptographic restore tests. No Production host
   access, remote updates or modifications to the PasarGuard SQL backup.
 
@@ -62,6 +97,9 @@ The project follows Semantic Versioning for published releases.
   stdout output visible through an extension of Ansible's default callback.
 
 ### Certificate display
+- Show exactly one primary inventory IPv4 (`ansible_host`) alongside the public
+  certificate; never enumerate secondary addresses. Non-IPv4 inventory values
+  are reported as unavailable. Preserve read-only, copy-ready PEM output.
 - Render on-demand PasarGuard X.509 certificates as verbatim, copy-ready,
   multi-line PEM instead of a JSON debug string containing escaped \n.
   Use a narrowly scoped aggregate callback rather than an interactive
@@ -177,6 +215,7 @@ First stable release of the Ansible infrastructure automation project.
 - Cloudflare provider changes and real kernel/network optimization behavior remain production/canary responsibilities rather than CI-side actions.
 - FloatIP Manager installation is independent from live Floating IP configuration by design.
 
-[Unreleased]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/h-zare-dev/ansible-infrastructure-automation/releases/tag/v1.0.0
