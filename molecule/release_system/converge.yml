@@ -17,6 +17,7 @@
     port_forward_manager_latest_release_url: http://127.0.0.1:18080/latest.json
     port_forward_manager_raw_base_url: http://127.0.0.1:18080
     speedtest_cli_archive_url: http://127.0.0.1:18080/speedtest.tgz
+    speedtest_cli_archive_sha256: "{{ molecule_speedtest_archive.stat.checksum }}"
     floatip_manager_release_delegate: "{{ inventory_hostname }}"
     floatip_manager_latest_release_url: http://127.0.0.1:18080/floatip-latest.json
     floatip_manager_raw_base_url: http://127.0.0.1:18080
@@ -26,6 +27,12 @@
     system_update_reboot: false
 
   pre_tasks:
+    - name: Calculate the local Speedtest fixture archive checksum
+      ansible.builtin.stat:
+        path: /opt/ci-fixtures/speedtest.tgz
+        checksum_algorithm: sha256
+      register: molecule_speedtest_archive
+
     - name: Mark release targets as Hetzner-like for installer coverage
       ansible.builtin.set_fact:
         ansible_facts: >-

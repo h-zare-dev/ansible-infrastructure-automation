@@ -4,3 +4,13 @@ speedtest_cli_arch: "x86_64"
 speedtest_cli_archive_url: "https://install.speedtest.net/app/cli/ookla-speedtest-{{ speedtest_cli_version }}-linux-{{ speedtest_cli_arch }}.tgz"
 speedtest_cli_cache_dir: "/var/cache/ookla-speedtest"
 speedtest_cli_install_path: "/usr/local/bin/speedtest"
+# Matching x86_64 SHA-256 independently recorded by Nixpkgs and the Arch package:
+# https://github.com/NixOS/nixpkgs/blob/master/pkgs/by-name/oo/ookla-speedtest/package.nix
+# https://github.com/atomlong/ookla-speedtest-bin/blob/master/PKGBUILD
+# Supply the corresponding digest when overriding the pinned release or archive.
+speedtest_cli_archive_sha256_by_version:
+  "1.2.0": "5690596c54ff9bed63fa3732f818a05dbc2db19ad36ed68f21ca5f64d5cfeeb7"
+speedtest_cli_archive_sha256: "{{ speedtest_cli_archive_sha256_by_version.get(speedtest_cli_version, '') }}"
+speedtest_cli_archive_path: "{{ speedtest_cli_cache_dir }}/ookla-speedtest-{{ speedtest_cli_version }}-linux-{{ speedtest_cli_arch }}.tgz"
+# Ookla appends its build number (for example 1.2.0.84) to the pinned release.
+speedtest_cli_version_pattern: '^Speedtest by Ookla {{ speedtest_cli_version | regex_escape }}(?:\.[0-9]+)?(?:\s|$)'

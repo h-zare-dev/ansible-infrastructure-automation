@@ -170,7 +170,7 @@
     - name: Assert Speedtest fixture output
       ansible.builtin.assert:
         that:
-          - "'CI fixture 1.2.0' in molecule_speedtest_output.stdout"
+          - "'1.2.0.84 (CI fixture)' in molecule_speedtest_output.stdout"
 
     - name: Read PasarGuard environment
       ansible.builtin.slurp:
