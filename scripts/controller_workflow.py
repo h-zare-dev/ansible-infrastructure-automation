@@ -56,8 +56,8 @@ def regular(path, limit=old.MAX_FILE, private=False):
 
 def password(value):
     # PTY input must be printable and fit safely in the terminal line buffer.
-    if not isinstance(value, str) or not 16 <= len(value) <= 256:
-        fail("Recovery password must contain at least 16 characters (maximum 256).")
+    if not isinstance(value, str) or not 12 <= len(value) <= 256:
+        fail("Recovery password must contain at least 12 characters (maximum 256).")
     if not value.strip() or not value.isprintable() or len(value.encode()) > 1024:
         fail("Recovery password contains unsupported control characters.")
     return value
