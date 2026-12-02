@@ -974,7 +974,7 @@ The CI workflow has a stable final status named `CI Gate`.
    - exercises optimization tier/capacity calculations with synthetic host facts
    - renders optimization, firewall, and watchdog artifacts and validates them with Bash syntax checks, ShellCheck, and `systemd-analyze verify`
 
-The additional **Secret Scan** job is required for all pull requests and protected-branch pushes; `CI Gate` fails when it does not succeed.
+The additional **Secret Scan** and **Controller Recovery** jobs are required for all pull requests and protected-branch pushes; `CI Gate` fails when either does not succeed. Controller Recovery runs the real age/Vault/SSH fixture tests and all seven public backup playbooks with the same Ansible pin as the production installer and the Python 3.13 CI toolchain. Repository Validation does not repeat those tests in CI; local `scripts/validate.sh` still runs them by default. The raw Ubuntu controller installer smoke test is additionally required on protected-branch pushes, promotion PRs, manual runs and any development PR that touches controller-related or unclassified paths. Only narrowly allowlisted, unrelated development PR changes skip the raw installer smoke test; the remainder of Controller Recovery always runs. The raw Ubuntu 26.04 container still exercises the operating system's native Python when that test is required.
 
 For normal feature/fix PRs targeting `development`, Full Release Qualification is skipped to keep feedback fast. It becomes mandatory on the protected promotion path to `main`. The final `CI Gate` fails whenever a mandatory release qualification run does not succeed.
 

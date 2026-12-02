@@ -55,8 +55,12 @@ echo "==> Checking operational failure and CI security contracts"
 python3 -m unittest discover -s tests/release -p 'test_operational_hardening.py' -v
 
 echo
-echo "==> Testing controller install, encrypted backup and restore fixtures"
-python3 -m unittest discover -s tests/release -p 'test_controller_*.py' -v
+if [[ "${CI_CONTROLLER_TESTS_IN_RECOVERY_JOB:-false}" == "true" ]]; then
+  echo "==> Controller recovery fixtures run once in the mandatory Controller Recovery CI job"
+else
+  echo "==> Testing controller install, encrypted backup and restore fixtures"
+  python3 -m unittest discover -s tests/release -p 'test_controller_*.py' -v
+fi
 
 echo
 echo "==> Checking Ubuntu controller installer shell syntax"

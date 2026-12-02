@@ -6,6 +6,7 @@ import copy
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -135,6 +136,50 @@ class CISecretScanningContracts(unittest.TestCase):
         script = workflow["jobs"]["ci-gate"]["steps"][0]["run"]
         self.assertIn('if [[ "$SECRET_SCAN_RESULT" != "success" ]]', script)
         self.assertEqual(scan["steps"][-1]["env"]["GITLEAKS_ENABLE_COMMENTS"], "false")
+
+
+class CIScopeContracts(unittest.TestCase):
+    def test_controller_recovery_is_single_pinned_and_mandatory(self):
+        workflow = load_yaml(".github/workflows/ci.yml")
+        jobs = workflow["jobs"]
+        recovery = jobs["controller-recovery"]
+        self.assertNotIn("strategy", recovery)
+        python_step = next(step for step in recovery["steps"] if step["name"] == "Set up Python")
+        self.assertEqual(python_step["with"]["python-version"], "3.13")
+        pin = next(line for line in load_text("requirements-dev.txt").splitlines() if line.startswith("ansible-core=="))
+        self.assertIn(pin, load_text("scripts/install-controller.sh"))
+        self.assertIn("requirements-dev.txt", str(recovery["steps"]))
+        self.assertNotIn("if", recovery)
+        self.assertIn("controller-recovery", jobs["ci-gate"]["needs"])
+        self.assertIn('if [[ "$CONTROLLER_RECOVERY_RESULT" != "success" ]]', jobs["ci-gate"]["steps"][0]["run"])
+        validation = next(step for step in jobs["validation"]["steps"] if step["name"] == "Run repository validation")
+        self.assertEqual(validation["env"]["CI_CONTROLLER_TESTS_IN_RECOVERY_JOB"], "true")
+        self.assertIn("test_controller_*.py", load_text("scripts/validate.sh"))
+
+    def test_raw_installer_skip_is_conservative(self):
+        policy = runpy.run_path(str(ROOT / "scripts/ci-controller-raw-required.py"))["raw_required"]
+        unrelated = ["roles/speedtest_cli/tasks/main.yml", "docs/operations.md", "molecule/core_roles/verify.yml"]
+        self.assertFalse(policy("pull_request", "development", unrelated))
+        for path in (
+            "scripts/install-controller.sh",
+            "install.sh",
+            "scripts/controller_workflow.py",
+            "roles/controller_backup/tasks/main.yml",
+            "playbooks/backup/restore.yml",
+            "requirements-dev.txt",
+            "requirements.yml",
+            ".github/workflows/ci.yml",
+            "tests/release/controller_workflow_playbooks.sh",
+            "inventory/hosts.example.ini",
+            "ansible.cfg",
+            "unknown/new-file",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(policy("pull_request", "development", unrelated + [path]))
+        self.assertTrue(policy("pull_request", "development", []))
+        self.assertTrue(policy("pull_request", "main", unrelated))
+        self.assertTrue(policy("push", "", unrelated))
+        self.assertTrue(policy("workflow_dispatch", "", unrelated))
 
 
 class SequentialMaintenanceReachabilityTests(unittest.TestCase):
