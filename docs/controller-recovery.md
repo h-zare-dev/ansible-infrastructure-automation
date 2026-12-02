@@ -33,9 +33,12 @@ run any remote provisioning playbook.
 Setup prompts for a recovery password (at least 16 characters, preferably
 six or more randomly chosen words), confirmation, a dedicated Telegram bot
 token, numeric chat ID, authorized private user ID and daily UTC time
-(default 03:00). Blank fields keep existing values. Disable the timer before
+(default 03:00). Blank fields keep existing values; on first setup all three
+Telegram fields can be blank for local-only backup and automatic local backup.
+Disable the timer before
 changing settings and re-enable after confirming a new backup. Setup offers
-the first encrypted, verified upload; the timer is enabled separately.
+the first encrypted, verified backup (upload when Telegram is configured);
+the timer is enabled separately.
 
 The recovery password is different from the Ansible Vault password. No
 private age identity is required for new backups. The password is stored

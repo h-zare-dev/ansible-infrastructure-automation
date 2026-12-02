@@ -13,5 +13,5 @@
 
   tasks:
     - name: Verify the selected backup and controller credentials
-      ansible.builtin.include_tasks: ../vars/controller-recovery-input.yml
+      ansible.builtin.include_tasks: tasks/recovery-input.yml
       when: not ansible_check_mode

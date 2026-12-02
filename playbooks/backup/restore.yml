@@ -13,7 +13,7 @@
 
   tasks:
     - name: Restore selected backup and regenerate SSH aliases
-      ansible.builtin.include_tasks: ../vars/controller-recovery-input.yml
+      ansible.builtin.include_tasks: tasks/recovery-input.yml
       when: not ansible_check_mode
 
     - name: Ask whether automatic backups should be enabled after recovery

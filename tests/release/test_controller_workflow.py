@@ -77,6 +77,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.controller.settings_file.stat().st_mode & 0o777, 0o600)
         self.assertNotIn(FIXTURE_PASSWORD, self.controller.settings_file.read_text())
 
+    def test_local_only_setup_and_timer_command(self):
+        with mock.patch.object(flow.Controller, "systemctl", return_value=(1, "disabled")):
+            self.controller.setup({"password": FIXTURE_PASSWORD, "confirm": FIXTURE_PASSWORD,
+                                   "initial_backup": False})
+            self.assertFalse(self.controller.status()["telegram_configured"])
+        service, timer = self.controller.units("03:00", upload=False)
+        self.assertIn(" backup-local\n", service)
+        self.assertIn("03:00:00 UTC", timer)
+
     @unittest.skipUnless(tools_available(), "real age and Ansible required")
     def test_real_password_backup_verify_restore_and_telegram_failure(self):
         create_fresh(self.paths)

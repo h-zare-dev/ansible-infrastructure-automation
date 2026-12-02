@@ -18,7 +18,7 @@
       private: true
       default: ""
     - name: controller_setup_token
-      prompt: Telegram bot token (blank keeps existing)
+      prompt: Telegram bot token (blank keeps existing or local-only)
       private: true
       default: ""
     - name: controller_setup_chat
@@ -34,7 +34,7 @@
       private: false
       default: ""
     - name: controller_setup_send
-      prompt: Create, verify and send initial encrypted backup now (yes/no)
+      prompt: Create and verify initial backup now (send if Telegram configured) (yes/no)
       private: false
       default: "yes"
 

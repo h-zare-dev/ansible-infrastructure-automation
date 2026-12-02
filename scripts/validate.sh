@@ -221,7 +221,7 @@ mapfile -d '' -t playbooks < <(
 
 for playbook in "${playbooks[@]}"; do
   # Shared vars/*.yml are YAML mappings, not executable playbooks.
-  if [[ "$playbook" == "playbooks/bootstrap.yml" || "$playbook" == playbooks/vars/* ]]; then
+  if [[ "$playbook" == "playbooks/bootstrap.yml" || "$playbook" == playbooks/vars/* || "$playbook" == playbooks/backup/tasks/* ]]; then
     continue
   fi
   echo

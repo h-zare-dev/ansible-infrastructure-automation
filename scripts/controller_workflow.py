@@ -70,12 +70,13 @@ def validate_settings(value):
         fail("Invalid backup configuration.")
     if not all(isinstance(v, str) for v in value.values()):
         fail("Invalid backup configuration values.")
-    if not re.fullmatch(r"\d{4,20}:[A-Za-z0-9_-]{20,128}", value["bot_token"]):
-        fail("Invalid Telegram bot token format.")
-    if not re.fullmatch(r"-?[1-9]\d{0,19}", value["chat_id"]):
-        fail("Telegram chat ID must be numeric.")
-    if not re.fullmatch(r"[1-9]\d{0,19}", value["owner_id"]):
-        fail("Authorized Telegram user ID must be positive and numeric.")
+    if any(value[key] for key in ("bot_token", "chat_id", "owner_id")):
+        if not re.fullmatch(r"\d{4,20}:[A-Za-z0-9_-]{20,128}", value["bot_token"]):
+            fail("Invalid Telegram bot token format.")
+        if not re.fullmatch(r"-?[1-9]\d{0,19}", value["chat_id"]):
+            fail("Telegram chat ID must be numeric.")
+        if not re.fullmatch(r"[1-9]\d{0,19}", value["owner_id"]):
+            fail("Authorized Telegram user ID must be positive and numeric.")
     if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value["schedule"]):
         fail("Backup schedule must be HH:MM UTC.")
     if not re.fullmatch(r"[a-f0-9]{32}", value["revision"]):
@@ -195,7 +196,7 @@ class Controller:
                 old.atomic_bytes(self.password_file, secret.encode(), 0o600)
             old.ensure_private_dir(self.recovery)
         if request.get("initial_backup", True):
-            self.backup(upload=True)
+            self.backup(upload=bool(values["bot_token"]))
         return "Backup configuration saved; password is never included in an archive."
 
     def manifest(self, dest, settings):
@@ -290,6 +291,8 @@ class Controller:
                         partial.unlink(missing_ok=True)
                 if upload:
                     delivered = "failed"
+                    if not settings["bot_token"]:
+                        fail("Telegram is not configured; encrypted local backup retained.")
                     if archive.stat().st_size > TELEGRAM_MAX:
                         fail("Archive exceeds Telegram download limit; encrypted local backup retained.")
                     api = Telegram(settings["bot_token"])
@@ -457,11 +460,11 @@ class Controller:
             fail("Systemd operation failed: " + args[0])
         return result.returncode, result.stdout.strip()
 
-    def units(self, schedule, lab=None):
+    def units(self, schedule, lab=None, *, upload=True):
         paths = [sys.executable, str(self.code / "scripts/controller_workflow.py")]
         if lab:
             paths += ["--lab", str(lab)]
-        paths += ["backup"]
+        paths += ["backup" if upload else "backup-local"]
         if not all(re.fullmatch(r"[A-Za-z0-9_./-]+", value) for value in paths):
             fail("Unsafe systemd execution path.")
         service = (
@@ -486,10 +489,11 @@ class Controller:
             history = self.history()
             if not any(row.get("result") == "success" and row.get("verified") and
                        row.get("revision") == settings["revision"] and
-                       (row.get("telegram") == "confirmed" or row.get("operation") == "restore")
+                       (row.get("telegram") == "confirmed" or row.get("operation") == "restore"
+                        or (not settings["bot_token"] and row.get("operation") == "backup"))
                        for row in history):
-                fail("Complete a verified Telegram backup or restore with current settings first.")
-            service, timer = self.units(settings["schedule"], lab)
+                fail("Complete a verified backup or restore with current settings first.")
+            service, timer = self.units(settings["schedule"], lab, upload=bool(settings["bot_token"]))
             # Do not chmod /etc/systemd/system through the private-directory helper.
             changed = False
             for suffix, content in ((".service", service), (".timer", timer)):
@@ -543,6 +547,7 @@ class Controller:
                        not self.paths.target(name).is_symlink() for name in old.FILES)
         return {
             "configured": configured,
+            "telegram_configured": bool(settings and settings["bot_token"]),
             "encryption": "age passphrase",
             "schedule_utc": settings["schedule"] if settings else None,
             "timer_enabled": self.systemctl("is-enabled", self.unit + ".timer")[1] or "not installed",
