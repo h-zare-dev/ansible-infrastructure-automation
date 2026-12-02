@@ -129,7 +129,8 @@ Rules:
   `no_log: true`. Only its credential-bearing task is censored; ordinary
   diagnostics remain visible. Never copy node certificates to the controller.
   Use the read-only `show-pasarguard-certificate.yml` operation to display
-  public X.509 PEM, validity dates and fingerprint from the remote source;
+  public X.509 PEM, validity dates and fingerprint from the remote source,
+  with only the primary inventory IPv4 (`ansible_host`) as address metadata;
   never expose a private key or imply that the operation renews certificates.
   The PEM must render as separate, copy-ready terminal lines (not JSON-escaped
   \n) via the isolated public-certificate aggregate callback. All other
@@ -254,7 +255,8 @@ Rules:
   `no_log: true`. Only its credential-bearing task is censored; ordinary
   diagnostics remain visible. Never copy node certificates to the controller.
   Use the read-only `show-pasarguard-certificate.yml` operation to display
-  public X.509 PEM, validity dates and fingerprint from the remote source;
+  public X.509 PEM, validity dates and fingerprint from the remote source,
+  with only the primary inventory IPv4 (`ansible_host`) as address metadata;
   never expose a private key or imply that the operation renews certificates.
   The PEM must render as separate, copy-ready terminal lines (not JSON-escaped
   `\\n`); keep the certificate-view operation read-only and multi-host-safe.
@@ -309,14 +311,14 @@ Before declaring a repository change ready for merge:
 7. For promotion to `main`, require Full Release Qualification to pass in addition to the normal CI jobs.
 8. State clearly which production tests remain operator-only.
 
-The CI workflow installs its own pinned validation toolchain, uses only sanitized/example fixtures, and must never contact production hosts. The pinned secret scanner examines repository history without using production credentials. `CI Gate` always requires repository validation, Secret Scan, and core Molecule integration. On `development`, `main`, and PRs targeting `main`, it also requires Full Release Qualification. Full Release Qualification may use disposable privileged containers, but must not use production credentials, provider APIs, or production hosts.
+The CI workflow installs its own pinned validation toolchain, uses only sanitized/example fixtures, and must never contact production hosts. The pinned secret scanner examines repository history without using production credentials. `CI Gate` always requires repository validation, Controller Recovery, Secret Scan, and core Molecule integration. Recovery uses the production Ansible pin and Python 3.13; only the raw installer smoke test may be skipped for allowlisted unrelated development PRs. On `development`, `main`, and PRs targeting `main`, it also requires Full Release Qualification. Full Release Qualification may use disposable privileged containers, but must not use production credentials, provider APIs, or production hosts.
 
 ## Operator-only safety boundaries
 
 - Upstream FloatIP and native Port Forward Manager releases currently publish no checksum/signature assets. GitHub Release tag validation, HTTPS downloads, and syntax checks are **not** independent artifact authenticity verification. Do not claim checksum enforcement exists until a trusted release manifest/signature and verification mechanism are implemented.
 - CI fault contracts check bounded APT-lock waits, SSH reconnection and reboot timeout policies, and fail-closed release metadata handling. They are not a substitute for live fault injection against real servers.
 - Follow the test scope and remaining gaps in `docs/operational-hardening.md`.
-- For automatic Bootstrap and one-time Marker adoption use `docs/auto-bootstrap.md`. Never auto-run Bootstrap just because a file is missing.
+- For automatic Bootstrap and marker policy use `docs/auto-bootstrap.md`. Never auto-run Bootstrap just because a file is missing.
 
 ## Change Workflow
 
