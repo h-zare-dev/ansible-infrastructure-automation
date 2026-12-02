@@ -7,35 +7,81 @@
       Ookla Speedtest CLI role currently supports only {{ speedtest_cli_arch }},
       but this host reports {{ ansible_facts["architecture"] }}.
 
-- name: Ensure Ookla Speedtest CLI cache directory exists
-  ansible.builtin.file:
-    path: "{{ speedtest_cli_cache_dir }}/{{ speedtest_cli_version }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
+- name: Check installed Ookla Speedtest CLI version
+  ansible.builtin.command:
+    argv:
+      - "{{ speedtest_cli_install_path }}"
+      - --version
+  register: speedtest_cli_installed
+  changed_when: false
+  failed_when: false
+  check_mode: false
 
-- name: Download pinned Ookla Speedtest CLI archive
-  ansible.builtin.get_url:
-    url: "{{ speedtest_cli_archive_url }}"
-    dest: "{{ speedtest_cli_cache_dir }}/ookla-speedtest-{{ speedtest_cli_version }}-linux-{{ speedtest_cli_arch }}.tgz"
-    owner: root
-    group: root
-    mode: "0644"
-    force: false
+- name: Install Ookla Speedtest CLI only when the pinned version is missing
+  when: >-
+    speedtest_cli_installed.rc != 0 or
+    not (speedtest_cli_installed.stdout | default('') is search(speedtest_cli_version_pattern))
+  block:
+    - name: Require a pinned SHA-256 for the requested Ookla archive
+      ansible.builtin.assert:
+        that:
+          - speedtest_cli_archive_sha256 is match('^[a-fA-F0-9]{64}$')
+        fail_msg: >-
+          Configure speedtest_cli_archive_sha256 for Ookla Speedtest
+          {{ speedtest_cli_version }} before installation.
 
-- name: Extract pinned Ookla Speedtest CLI archive
-  ansible.builtin.unarchive:
-    src: "{{ speedtest_cli_cache_dir }}/ookla-speedtest-{{ speedtest_cli_version }}-linux-{{ speedtest_cli_arch }}.tgz"
-    dest: "{{ speedtest_cli_cache_dir }}/{{ speedtest_cli_version }}"
-    remote_src: true
-    creates: "{{ speedtest_cli_cache_dir }}/{{ speedtest_cli_version }}/speedtest"
+    - name: Ensure Ookla Speedtest CLI cache directory exists
+      ansible.builtin.file:
+        path: "{{ speedtest_cli_cache_dir }}/{{ speedtest_cli_version }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
 
-- name: Install pinned Ookla Speedtest CLI command
-  ansible.builtin.copy:
-    src: "{{ speedtest_cli_cache_dir }}/{{ speedtest_cli_version }}/speedtest"
-    dest: "{{ speedtest_cli_install_path }}"
-    remote_src: true
-    owner: root
-    group: root
-    mode: "0755"
+    - name: Check cached Ookla Speedtest CLI archive SHA-256
+      ansible.builtin.stat:
+        path: "{{ speedtest_cli_archive_path }}"
+        checksum_algorithm: sha256
+        follow: false
+      register: speedtest_cli_cached_archive
+
+    - name: Download pinned Ookla Speedtest CLI archive only when cache is invalid
+      ansible.builtin.get_url:
+        url: "{{ speedtest_cli_archive_url }}"
+        dest: "{{ speedtest_cli_archive_path }}"
+        checksum: "sha256:{{ speedtest_cli_archive_sha256 | lower }}"
+        owner: root
+        group: root
+        mode: "0644"
+        force: true
+        validate_certs: true
+      when: >-
+        not (speedtest_cli_cached_archive.stat.isreg | default(false)) or
+        (speedtest_cli_cached_archive.stat.checksum | default('')) != (speedtest_cli_archive_sha256 | lower)
+
+    - name: Extract verified Ookla Speedtest CLI archive
+      ansible.builtin.unarchive:
+        src: "{{ speedtest_cli_archive_path }}"
+        dest: "{{ speedtest_cli_cache_dir }}/{{ speedtest_cli_version }}"
+        remote_src: true
+
+    - name: Validate extracted Ookla Speedtest CLI version
+      ansible.builtin.command:
+        argv:
+          - "{{ speedtest_cli_cache_dir }}/{{ speedtest_cli_version }}/speedtest"
+          - --version
+      register: speedtest_cli_extracted
+      changed_when: false
+      failed_when: >-
+        speedtest_cli_extracted.rc != 0 or
+        not (speedtest_cli_extracted.stdout | default('') is search(speedtest_cli_version_pattern))
+      when: not ansible_check_mode
+
+    - name: Install pinned Ookla Speedtest CLI command
+      ansible.builtin.copy:
+        src: "{{ speedtest_cli_cache_dir }}/{{ speedtest_cli_version }}/speedtest"
+        dest: "{{ speedtest_cli_install_path }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"

@@ -188,7 +188,7 @@
         content: |
           #!/usr/bin/env bash
           set -euo pipefail
-          echo "Speedtest by Ookla CI fixture 1.2.0"
+          echo "Speedtest by Ookla 1.2.0.84 (CI fixture)"
 
     - name: Build mock Speedtest archive
       ansible.builtin.command:
