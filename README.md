@@ -13,6 +13,14 @@ Ongoing fleet system upgrades, security-update policy, ICMP control, and optimiz
 
 ---
 
+## Controller backup and disaster recovery
+
+All controller backup commands are under [playbooks/backup](playbooks/backup).
+Use [the recovery guide](docs/controller-recovery.md) for password-protected
+backups, local or Telegram restore, setup, status and automatic scheduling.
+A fresh Ubuntu controller can be installed from the repository with
+`bash install.sh`. No remote provisioning is triggered by recovery.
+
 ## Highlights
 
 - Secure first-time SSH bootstrap using credentials stored in Ansible Vault

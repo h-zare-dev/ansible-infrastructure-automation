@@ -6,6 +6,32 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
+### Production controller encrypted backup and disaster recovery
+- Add a numbered Restore/Verify source menu, normalize terminal paste delimiters
+  without trimming recovery passwords, and make the default no-timer choice
+  explicit without deprecated boolean coercion. Exercise prompt paths in CI.
+- Consolidate management into seven public backup playbooks, with interactive
+  setup, unified status/history and explicit automatic-backup enable/disable.
+- Use standard age passphrase encryption for format-2 backups, including
+  backup settings but never the recovery password. Restore locally or from
+  Telegram (pinned latest or authorized private forwarded document).
+- Validate Vault/SSH and rebuild managed shortcuts in a private staging
+  area before restoring absent files; add a root installer entrypoint,
+  ignored recovery directory and isolated lab timer integration tests.
+- Isolate Fresh and Repair Vault commands from ambient Ansible config and
+  Vault identities; verify the intended password in real CLI regressions.
+- Add a standalone Ubuntu controller installer with Fresh, Restore and
+  Repair modes, pinned Ansible Core and Galaxy collections, and clean-main
+  checkout safety.
+- Back up five required Production-only private files (including Vault
+  password file) as a manifest-verified age-encrypted archive, with optional
+  confirmed Telegram delivery and a daily systemd timer.
+- Keep age private recovery identity OFF the encrypted archive, refuse
+  destructive restores, and regenerate SSH aliases locally from Inventory.
+- Add isolated real-age cryptographic restore tests. No Production host
+  access, remote updates or modifications to the PasarGuard SQL backup.
+
+
 ### Unreachable hosts in sequential security and system-update runs
 - Probe all inventory hosts before entering single-host serial batches for
   both security-update and full system-update operations; skip unreachable

@@ -1,0 +1,14 @@
+---
+# Internal helper: run only against a staged recovery inventory, never SSH.
+- name: Regenerate local controller SSH shortcuts
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+
+  vars_files:
+    - "{{ controller_recovery_vars }}/vars.yml"
+    - "{{ controller_recovery_vars }}/vault.yml"
+
+  roles:
+    - controller_ssh_config

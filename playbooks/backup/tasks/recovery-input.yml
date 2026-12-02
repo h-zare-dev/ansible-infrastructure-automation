@@ -1,0 +1,126 @@
+---
+- name: Select recovery source
+  ansible.builtin.pause:
+    prompt: |-
+      1) Local backup
+      2) Telegram - latest pinned backup
+      3) Telegram - forward a backup to the bot
+      Choose recovery source [1]
+  register: controller_source_prompt
+  when: controller_recovery_source is not defined
+
+- name: Normalize recovery source input
+  ansible.builtin.set_fact:
+    controller_source_choice: >-
+      {{
+        controller_recovery_source | default(controller_source_prompt.user_input | default(''))
+        | string | regex_replace(controller_paste_marker_pattern, '') | trim | lower | default('1', true)
+      }}
+
+- name: Resolve recovery source
+  ansible.builtin.set_fact:
+    controller_selected_source: "{{ {'1': 'local', '2': 'telegram-latest', '3': 'telegram-forward'}.get(controller_source_choice | string, controller_source_choice) }}"
+
+- name: Validate recovery source
+  ansible.builtin.assert:
+    that: controller_selected_source in ['local', 'telegram-latest', 'telegram-forward']
+    fail_msg: "Invalid recovery source. Choose 1 (local), 2 (latest Telegram), or 3 (forward from Telegram)."
+
+- name: Discover local recovery files
+  ansible.builtin.command:
+    argv: "{{ controller_workflow_argv + ['list'] }}"
+  register: controller_local_list
+  changed_when: false
+  when: controller_selected_source == 'local'
+
+- name: Display selectable local archives
+  ansible.builtin.debug:
+    msg: "{{ controller_local_list.stdout_lines | default([]) }}"
+  when: controller_selected_source == 'local'
+
+- name: Select local file
+  ansible.builtin.pause:
+    prompt: "Choose archive number or path; blank selects latest in recovery/ or local archives"
+  register: controller_archive_prompt
+  when:
+    - controller_selected_source == 'local'
+    - controller_recovery_archive is not defined
+
+- name: Enter Telegram token
+  ansible.builtin.pause:
+    prompt: "Telegram bot token (blank uses saved configuration)"
+    echo: false
+  register: controller_token_prompt
+  no_log: true
+  when:
+    - controller_selected_source != 'local'
+    - controller_recovery_token is not defined
+
+- name: Enter Telegram backup chat ID
+  ansible.builtin.pause:
+    prompt: "Backup chat ID (blank uses saved configuration)"
+  register: controller_chat_prompt
+  when:
+    - controller_selected_source == 'telegram-latest'
+    - controller_recovery_chat is not defined
+
+- name: Enter authorized Telegram user ID
+  ansible.builtin.pause:
+    prompt: "Authorized private Telegram user ID (blank uses saved configuration)"
+  register: controller_owner_prompt
+  when:
+    - controller_selected_source == 'telegram-forward'
+    - controller_recovery_owner is not defined
+
+- name: Enter recovery password
+  ansible.builtin.pause:
+    prompt: "Recovery password"
+    echo: false
+  register: controller_password_prompt
+  no_log: true
+  when: controller_recovery_password is not defined
+
+- name: Confirm restore only if validation passes
+  ansible.builtin.pause:
+    prompt: "Type RESTORE to authorize restoring into empty destinations after validation"
+  register: controller_confirm_prompt
+  when:
+    - controller_recovery_action == 'restore'
+    - controller_restore_confirmation is not defined
+
+- name: Instruct operator to forward a fresh document
+  ansible.builtin.debug:
+    msg: "Forward the encrypted backup document to the dedicated bot in a private chat now. Waiting for an authorized file (up to 180 seconds)."
+  when: controller_selected_source == 'telegram-forward'
+
+- name: Run verified recovery operation without logging credentials
+  ansible.builtin.command:
+    argv: "{{ controller_workflow_argv + [controller_recovery_action] }}"
+    stdin: >-
+      {{
+        {
+          'source': controller_selected_source,
+          'archive': (controller_recovery_archive | default(controller_archive_prompt.user_input | default('')) | string
+            | regex_replace(controller_paste_marker_pattern, '') | trim),
+          'bot_token': (controller_recovery_token | default(controller_token_prompt.user_input | default('')) | string
+            | regex_replace(controller_paste_marker_pattern, '') | trim),
+          'chat_id': (controller_recovery_chat | default(controller_chat_prompt.user_input | default('')) | string
+            | regex_replace(controller_paste_marker_pattern, '') | trim),
+          'owner_id': (controller_recovery_owner | default(controller_owner_prompt.user_input | default('')) | string
+            | regex_replace(controller_paste_marker_pattern, '') | trim),
+          'password': (controller_recovery_password | default(controller_password_prompt.user_input | default('')) | string
+            | regex_replace(controller_paste_marker_pattern, '')),
+          'confirm': (controller_restore_confirmation | default(controller_confirm_prompt.user_input | default('')) | string
+            | regex_replace(controller_paste_marker_pattern, '') | trim)
+        } | to_json
+      }}
+  register: controller_recovery_result
+  no_log: true
+  changed_when: controller_recovery_action == 'restore' and controller_recovery_result.rc == 0
+  failed_when: false
+
+- name: Report recovery result
+  ansible.builtin.assert:
+    that: controller_recovery_result.rc == 0
+    fail_msg: "{{ controller_recovery_result.stderr | default('Recovery failed.') }}"
+    success_msg: "{{ controller_recovery_result.stdout }}"

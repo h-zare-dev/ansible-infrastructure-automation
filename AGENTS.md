@@ -264,6 +264,28 @@ Rules:
 - Public repository files remain sanitized.
 - Real inventory, real Vault files, Vault passwords, and private keys remain excluded from Git.
 
+## Controller-only Backup / Install / Restore
+
+- Production remains /root/ansible-project on main. Explicit private lab
+  directories have separate credentials and timer names; do not touch the
+  development checkout's private data or any managed hosts.
+- The seven public management commands live in playbooks/backup. Keep
+  setup, backup, verify, restore, status and auto-backup enable/disable local.
+- The six format-2 payload entries are Inventory, Vault, Vault password,
+  SSH keypair and backup settings. Never include the recovery passphrase.
+  Use standard age passphrase encryption before any upload, a root-only
+  password file for unattended operation, and no secret-bearing logs or argv.
+- Restore validates the archive, hashes, Vault and SSH pair in a private
+  staging area before writing absent targets. Rebuild local aliases as part
+  of restore; never invoke site.yml or bootstrap or touch /opt/sql_backup.
+- Telegram latest uses a pinned backup document; forward accepts a new
+  private document from the authorized user only. Never remove webhooks,
+  consume a shared bot's updates or claim upload success without API confirmation.
+- Keep local encrypted archives on delivery failure; use a lock and
+  explicit UTC schedule. No automatic deletion or silent timer activation.
+- CI exercises real cryptography and local fixtures only. The operator
+  validates actual Telegram delivery and recovery on a disposable server.
+
 ## SSH Key Contract
 
 - `ssh_security` reads the controller-side public-key path from `vault_ssh_public_key_path`.

@@ -1,0 +1,12 @@
+---
+- name: Create and verify an encrypted controller backup
+  ansible.builtin.command:
+    argv: "{{ controller_workflow_argv + (['backup'] if controller_backup_upload | bool else ['backup-local']) }}"
+  register: controller_backup_result
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: Display encrypted backup result
+  ansible.builtin.debug:
+    msg: "{{ controller_backup_result.stdout_lines }}"
+  when: not ansible_check_mode
