@@ -30,7 +30,7 @@ run any remote provisioning playbook.
     ansible-playbook playbooks/backup/auto-backup-disable.yml
     ansible-playbook playbooks/backup/status.yml
 
-Setup prompts for a recovery password (at least 16 characters, preferably
+Setup prompts for a recovery password (at least 12 characters, preferably
 six or more randomly chosen words), confirmation, a dedicated Telegram bot
 token, numeric chat ID, authorized private user ID and daily UTC time
 (default 03:00). Blank fields keep existing values; on first setup all three

@@ -7,6 +7,8 @@ The project follows Semantic Versioning for published releases.
 ## [Unreleased]
 
 ### Production controller encrypted backup and disaster recovery
+- Lower the recovery password minimum to 12 characters; retain age encryption,
+  all other password checks and the recommendation for a strong passphrase.
 - Add a numbered Restore/Verify source menu, normalize terminal paste delimiters
   without trimming recovery passwords, and make the default no-timer choice
   explicit without deprecated boolean coercion. Exercise prompt paths in CI.

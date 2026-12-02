@@ -71,11 +71,43 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(self.controller.settings(), first)
             with self.assertRaisesRegex(old.BackupError, "match"):
                 self.controller.setup({"password": "other strong password", "confirm": "wrong"})
-            with self.assertRaisesRegex(old.BackupError, "16 characters"):
+            with self.assertRaisesRegex(old.BackupError, "12 characters"):
                 self.controller.setup({"password": "short", "confirm": "short"})
         self.assertEqual(self.controller.password_file.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.controller.settings_file.stat().st_mode & 0o777, 0o600)
         self.assertNotIn(FIXTURE_PASSWORD, self.controller.settings_file.read_text())
+
+    def test_recovery_password_length_boundaries(self):
+        for size in (0, 11, 257):
+            with self.subTest(size=size):
+                with self.assertRaisesRegex(old.BackupError, "12 characters"):
+                    flow.password("x" * size)
+        for size in (12, 16, 256):
+            with self.subTest(size=size):
+                self.assertEqual(flow.password("x" * size), "x" * size)
+        with self.assertRaises(old.BackupError):
+            flow.password("x" * 11 + "\n")
+
+    @unittest.skipUnless(tools_available(), "real age and Ansible required")
+    def test_minimum_length_password_backup_and_restore(self):
+        minimum = "fixture-" + "1234"
+        self.assertEqual(len(minimum), 12)
+        create_fresh(self.paths)
+        with mock.patch.object(flow.Controller, "systemctl", return_value=(1, "disabled")):
+            with self.assertRaisesRegex(old.BackupError, "12 characters"):
+                self.controller.setup({"password": minimum[:-1], "confirm": minimum[:-1],
+                                       "initial_backup": False})
+            self.assertFalse(self.controller.password_file.exists())
+            self.controller.setup({"password": minimum, "confirm": minimum, "initial_backup": False})
+        archive = self.controller.backup(upload=False)
+        request = {"source": "local", "archive": str(archive),
+                   "password": minimum, "confirm": "RESTORE"}
+        self.assertIn("verified", self.controller.verify_or_restore(request))
+        recovered = flow.Controller(fixture(self.root / "minimum-restored"))
+        self.assertIn("Restore successful", recovered.verify_or_restore(request, restore=True))
+        self.assertEqual(recovered.secret(), minimum)
+        for name in old.FILES:
+            self.assertEqual(recovered.paths.target(name).read_bytes(), self.paths.target(name).read_bytes())
 
     def test_local_only_setup_and_timer_command(self):
         with mock.patch.object(flow.Controller, "systemctl", return_value=(1, "disabled")):
