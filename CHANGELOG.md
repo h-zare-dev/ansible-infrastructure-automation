@@ -7,6 +7,8 @@ The project follows Semantic Versioning for published releases.
 ## [Unreleased]
 
 ### Production controller encrypted backup and disaster recovery
+- Isolate Fresh and Repair Vault commands from ambient Ansible config and
+  Vault identities; verify the intended password in real CLI regressions.
 - Add a standalone Ubuntu controller installer with Fresh, Restore and
   Repair modes, pinned Ansible Core and Galaxy collections, and clean-main
   checkout safety.

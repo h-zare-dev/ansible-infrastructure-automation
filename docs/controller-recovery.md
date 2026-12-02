@@ -36,6 +36,10 @@ An interactive menu offers:
    setting if absent. It can also rebuild managed SSH aliases locally.
    Does NOT overwrite existing credentials.
 
+Fresh and Repair use an isolated temporary Ansible config and only the
+explicit controller Vault password, even if a login session has existing
+Vault identities configured. Existing controller settings are not changed.
+
 Neither installation, repair nor restore runs site.yml, bootstrap.yml,
 system-update.yml or remote Ansible roles.
 
