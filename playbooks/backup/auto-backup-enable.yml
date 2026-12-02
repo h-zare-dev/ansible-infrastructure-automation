@@ -1,0 +1,17 @@
+---
+- name: Enable automatic encrypted controller backups
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+
+  vars_files:
+    - ../vars/controller-backup.yml
+
+  tasks:
+    - name: Enable the configured backup timer
+      ansible.builtin.command:
+        argv: "{{ controller_workflow_argv + ['enable'] }}"
+      register: controller_timer_enable
+      changed_when: controller_timer_enable.stdout == 'changed'
+      when: not ansible_check_mode

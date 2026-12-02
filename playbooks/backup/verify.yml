@@ -1,0 +1,17 @@
+---
+- name: Verify an encrypted controller backup
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+
+  vars_files:
+    - ../vars/controller-backup.yml
+
+  vars:
+    controller_recovery_action: verify
+
+  tasks:
+    - name: Verify the selected backup and controller credentials
+      ansible.builtin.include_tasks: tasks/recovery-input.yml
+      when: not ansible_check_mode

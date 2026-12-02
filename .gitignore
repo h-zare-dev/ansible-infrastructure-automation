@@ -49,3 +49,6 @@ inventory/group_vars/all/vault.yml
 # Project SSH key naming convention
 ansible_ssh_key
 ansible_ssh_key.*
+
+# Local disaster recovery files (never commit)
+/recovery/

@@ -1,0 +1,12 @@
+---
+- name: Create encrypted controller backup
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+
+  vars_files:
+    - ../vars/controller-backup.yml
+
+  roles:
+    - controller_backup

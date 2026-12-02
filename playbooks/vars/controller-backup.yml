@@ -1,0 +1,7 @@
+---
+# The production path is fixed in the backend. A root-only lab is explicit.
+controller_workflow_argv: >-
+  {{
+    ['/usr/bin/python3', playbook_dir ~ '/../../scripts/controller_workflow.py']
+    + (['--lab', controller_backup_lab] if controller_backup_lab | default('') else [])
+  }}

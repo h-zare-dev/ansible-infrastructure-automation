@@ -7,6 +7,14 @@ The project follows Semantic Versioning for published releases.
 ## [Unreleased]
 
 ### Production controller encrypted backup and disaster recovery
+- Consolidate management into seven public backup playbooks, with interactive
+  setup, unified status/history and explicit automatic-backup enable/disable.
+- Use standard age passphrase encryption for format-2 backups, including
+  backup settings but never the recovery password. Restore locally or from
+  Telegram (pinned latest or authorized private forwarded document).
+- Validate Vault/SSH and rebuild managed shortcuts in a private staging
+  area before restoring absent files; add a root installer entrypoint,
+  ignored recovery directory and isolated lab timer integration tests.
 - Isolate Fresh and Repair Vault commands from ambient Ansible config and
   Vault identities; verify the intended password in real CLI regressions.
 - Add a standalone Ubuntu controller installer with Fresh, Restore and
