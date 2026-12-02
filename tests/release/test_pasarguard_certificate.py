@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Contract checks for read-only PasarGuard certificate inspection."""
 from pathlib import Path
+import runpy
+from types import SimpleNamespace
+from unittest.mock import patch
 import unittest
 import yaml
 
@@ -47,6 +50,58 @@ class PasarguardCertificateContracts(unittest.TestCase):
         self.assertIn("callback_plugins", (ROOT / "ansible.cfg").read_text())
         self.assertIn("callbacks_enabled", (ROOT / "ansible.cfg").read_text())
         self.assertFalse(any("ansible.builtin.fetch" in t for t in load("roles/pasarguard/tasks/main.yml")))
+
+    def test_primary_ipv4_comes_only_from_inventory_without_remote_changes(self):
+        play = load("playbooks/operations/show-pasarguard-certificate.yml")[0]
+        task = play["tasks"][0]
+        self.assertEqual(task["ansible.builtin.set_fact"]["pasarguard_certificate_primary_ipv4"],
+                         "{{ ansible_host | default('') }}")
+        self.assertFalse(task["ansible.builtin.set_fact"]["cacheable"])
+        self.assertFalse(task["changed_when"])
+        self.assertFalse(play["gather_facts"])
+
+    def test_callback_keeps_primary_ipv4_separate_by_host_and_rejects_non_ipv4(self):
+        callback = runpy.run_path(str(ROOT / "callback_plugins/pasarguard_certificate_output.py"))["CallbackModule"]()
+        def result(host, task, action, data):
+            return SimpleNamespace(
+                _host=SimpleNamespace(get_name=lambda: host),
+                _task=SimpleNamespace(get_name=lambda: task, action=action),
+                _result=data,
+            )
+
+        def address(host, value):
+            callback.v2_runner_on_ok(result(
+                host, "Resolve primary inventory IPv4 for certificate display", "ansible.builtin.set_fact",
+                {"ansible_facts": {"pasarguard_certificate_primary_ipv4": value}},
+            ))
+
+        def metadata(host):
+            callback.v2_runner_on_ok(result(
+                host, "Read certificate validity and SHA256 fingerprint on the node", "ansible.builtin.command",
+                {"stdout": "notBefore=fixture\nnotAfter=fixture\nsha256 Fingerprint=fixture"},
+            ))
+
+        with patch.object(callback._display, "display") as display:
+            address("node-a", "192.0.2.10")
+            address("node-b", "198.51.100.11")
+            address("node-c", "2001:db8::1")
+            address("node-d", "host.example.invalid")
+            metadata("node-b")
+            metadata("node-a")
+            metadata("node-c")
+            metadata("node-d")
+            output = [call.args[0] for call in display.call_args_list]
+            self.assertEqual(len(output), 4)
+            self.assertIn("node-b:\nPrimary IPv4: 198.51.100.11\n", output[0])
+            self.assertNotIn("192.0.2.10", output[0])
+            self.assertIn("node-a:\nPrimary IPv4: 192.0.2.10\n", output[1])
+            self.assertIn("Primary IPv4: unavailable", output[2])
+            self.assertNotIn("2001:db8::1", output[2])
+            self.assertIn("Primary IPv4: unavailable", output[3])
+            self.assertNotIn("host.example.invalid", output[3])
+            callback.v2_playbook_on_play_start(None)
+            metadata("node-a")
+            self.assertIn("Primary IPv4: unavailable", display.call_args.args[0])
 
     def test_installer_keeps_api_key_out_of_task_logs(self):
         roles = load("roles/pasarguard/tasks/main.yml")

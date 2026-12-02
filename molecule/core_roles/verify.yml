@@ -86,3 +86,176 @@
           - >-
             'NetworkManager\.service'
             in (molecule_needrestart_config.content | b64decode)
+
+- name: Verify Speedtest offline installation and cache recovery
+  hosts: all
+  become: true
+  gather_facts: true
+  vars:
+    speedtest_cli_cache_dir: /tmp/speedtest-ci/cache
+    speedtest_cli_install_path: /tmp/speedtest-ci/installed
+    speedtest_ci_source: /tmp/speedtest-ci/source
+    speedtest_ci_offline_url: http://127.0.0.1:1/unreachable.tgz
+  tasks:
+    - name: Create Speedtest fixture directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ speedtest_ci_source }}"
+        - "{{ speedtest_cli_cache_dir }}"
+
+    - name: Create mock Ookla executables with realistic versions
+      ansible.builtin.copy:
+        dest: "{{ speedtest_ci_source }}/speedtest"
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          echo 'Speedtest by Ookla 1.2.0.84 (CI fixture)'
+    - name: Build local Speedtest fixture archive
+      ansible.builtin.command:
+        argv:
+          - tar
+          - -czf
+          - "{{ speedtest_ci_source }}/speedtest.tgz"
+          - -C
+          - "{{ speedtest_ci_source }}"
+          - speedtest
+      changed_when: true
+
+    - name: Calculate local Speedtest fixture checksum
+      ansible.builtin.stat:
+        path: "{{ speedtest_ci_source }}/speedtest.tgz"
+        checksum_algorithm: sha256
+      register: speedtest_ci_archive
+
+    - name: Test fresh Speedtest installation from fixture
+      ansible.builtin.include_role:
+        name: speedtest_cli
+      vars:
+        speedtest_cli_archive_url: "file://{{ speedtest_ci_source }}/speedtest.tgz"
+        speedtest_cli_archive_sha256: "{{ speedtest_ci_archive.stat.checksum }}"
+
+    - name: Capture installed binary and cache before offline run
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop:
+        - "{{ speedtest_cli_install_path }}"
+        - "{{ speedtest_cli_cache_dir }}/ookla-speedtest-1.2.0-linux-x86_64.tgz"
+      register: speedtest_ci_before
+
+    - name: Test matching installed version with unreachable URL
+      ansible.builtin.include_role:
+        name: speedtest_cli
+      vars:
+        speedtest_cli_archive_url: "{{ speedtest_ci_offline_url }}"
+        speedtest_cli_archive_sha256: "{{ speedtest_ci_archive.stat.checksum }}"
+
+    - name: Capture installed binary and cache after offline run
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop:
+        - "{{ speedtest_cli_install_path }}"
+        - "{{ speedtest_cli_cache_dir }}/ookla-speedtest-1.2.0-linux-x86_64.tgz"
+      register: speedtest_ci_after
+
+    - name: Assert offline run left binary and archive untouched
+      ansible.builtin.assert:
+        that:
+          - item.0.stat.checksum == item.1.stat.checksum
+          - item.0.stat.mtime == item.1.stat.mtime
+          - item.0.stat.inode == item.1.stat.inode
+      loop: "{{ speedtest_ci_before.results | zip(speedtest_ci_after.results) | list }}"
+
+    - name: Remove installed fixture and extracted copy
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ speedtest_cli_install_path }}"
+        - "{{ speedtest_cli_cache_dir }}/1.2.0"
+
+    - name: Test offline reinstall from verified archive
+      ansible.builtin.include_role:
+        name: speedtest_cli
+      vars:
+        speedtest_cli_archive_url: "{{ speedtest_ci_offline_url }}"
+        speedtest_cli_archive_sha256: "{{ speedtest_ci_archive.stat.checksum }}"
+
+    - name: Remove installed fixture for corrupt cache test
+      ansible.builtin.file:
+        path: "{{ speedtest_cli_install_path }}"
+        state: absent
+
+    - name: Corrupt cached fixture archive
+      ansible.builtin.copy:
+        dest: "{{ speedtest_cli_cache_dir }}/ookla-speedtest-1.2.0-linux-x86_64.tgz"
+        content: "invalid archive"
+        mode: "0644"
+
+    - name: Test corrupt archive replacement from fixture
+      ansible.builtin.include_role:
+        name: speedtest_cli
+      vars:
+        speedtest_cli_archive_url: "file://{{ speedtest_ci_source }}/speedtest.tgz"
+        speedtest_cli_archive_sha256: "{{ speedtest_ci_archive.stat.checksum }}"
+
+    - name: Verify repaired cached fixture checksum
+      ansible.builtin.stat:
+        path: "{{ speedtest_cli_cache_dir }}/ookla-speedtest-1.2.0-linux-x86_64.tgz"
+        checksum_algorithm: sha256
+      register: speedtest_ci_repaired
+
+    - name: Assert corrupt archive was repaired
+      ansible.builtin.assert:
+        that:
+          - speedtest_ci_repaired.stat.checksum == speedtest_ci_archive.stat.checksum
+
+    - name: Create mock newer Ookla executable
+      ansible.builtin.copy:
+        dest: "{{ speedtest_ci_source }}/speedtest"
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          echo 'Speedtest by Ookla 1.2.1.1 (CI fixture)'
+
+    - name: Build newer Speedtest fixture archive
+      ansible.builtin.command:
+        argv:
+          - tar
+          - -czf
+          - "{{ speedtest_ci_source }}/speedtest-new.tgz"
+          - -C
+          - "{{ speedtest_ci_source }}"
+          - speedtest
+      changed_when: true
+
+    - name: Calculate newer fixture checksum
+      ansible.builtin.stat:
+        path: "{{ speedtest_ci_source }}/speedtest-new.tgz"
+        checksum_algorithm: sha256
+      register: speedtest_ci_new_archive
+
+    - name: Test version upgrade despite previous version being installed
+      ansible.builtin.include_role:
+        name: speedtest_cli
+      vars:
+        speedtest_cli_version: "1.2.1"
+        speedtest_cli_archive_url: "file://{{ speedtest_ci_source }}/speedtest-new.tgz"
+        speedtest_cli_archive_sha256: "{{ speedtest_ci_new_archive.stat.checksum }}"
+
+    - name: Verify newer fixture executable
+      ansible.builtin.command:
+        argv:
+          - "{{ speedtest_cli_install_path }}"
+          - --version
+      changed_when: false
+      register: speedtest_ci_new_version
+
+    - name: Assert version upgrade completed
+      ansible.builtin.assert:
+        that:
+          - "'Speedtest by Ookla 1.2.1.1' in speedtest_ci_new_version.stdout"

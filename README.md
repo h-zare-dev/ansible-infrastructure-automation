@@ -6,7 +6,7 @@ This repository uses focused Ansible roles for SSH access, DNS and baseline Linu
 
 The project is designed around two distinct workflows:
 
-1. **Initial server onboarding** — update the host, install baseline operational tooling, establish SSH access, create a Cloudflare DNS record, and update controller SSH shortcuts.
+1. **Initial server onboarding** — establish SSH access, create a Cloudflare DNS record, update controller SSH shortcuts, and run the controlled system update last. Baseline operational tooling is installed by `site.yml`.
 2. **Ongoing desired-state management** — repeatedly apply configuration safely and idempotently.
 
 Ongoing fleet system upgrades, security-update policy, ICMP control, and optimization remain explicit operational actions. Bootstrap is the intentional exception for system updates: it runs `system_update` once during onboarding with reboot-on-required enabled.
@@ -41,10 +41,10 @@ A fresh Ubuntu controller can be installed from the repository with
 - Controlled rolling system upgrades with automatic reboot detection
 - Automatic security patching with `unattended-upgrades`
 - Automatic reboot disabled for unattended security updates
-- Independent operational playbooks for system updates, security updates, ping control, Port Forward Manager, and native network optimization
+- Independent operational playbooks for system updates, security updates, ping control, certificate inspection, and native network optimization; Port Forward Manager is managed by `site.yml`
 - Pinned Ookla Speedtest CLI installation on supported hosts
 - Latest stable `floatip-manager` GitHub Release installation on detected Hetzner hosts, with a pinned fallback until the first release
-- Dedicated `port_forward_nodes` group for pinned native nftables v2 forwarding, DNS refresh service/timer installation, and legacy-safe coexistence
+- Dedicated `port_forward_nodes` group for latest-stable native nftables v2 forwarding, DNS refresh service/timer installation, and legacy-safe coexistence
 - RAM-aware, non-regressive BBR/conntrack/TCP tuning with Ansible check-mode support
 - Ansible Vault integration for secrets and environment-specific values
 - Public repository sanitization for safe portfolio use
@@ -61,13 +61,17 @@ ansible-infrastructure-automation/
 ├── .yamllint
 ├── AGENTS.md
 ├── ansible.cfg
+├── install.sh
+├── callback_plugins/
+│   ├── pasarguard_certificate_output.py
+│   └── quiet_bootstrap_auth.py
 ├── requirements-dev.txt
 ├── requirements.yml
 ├── docs/
 │   ├── native-vpn-optimization.md
 │   ├── auto-bootstrap.md
 │   ├── operational-hardening.md
-│   └── native-vpn-optimization.md
+│   └── controller-recovery.md
 ├── inventory/
 │   ├── hosts.example.ini
 │   └── group_vars/
@@ -79,6 +83,8 @@ ansible-infrastructure-automation/
 │   ├── bootstrap.yml
 │   ├── bootstrap-auto.yml
 │   ├── site.yml
+│   ├── backup/                 # Seven public local backup playbooks
+│   ├── vars/
 │   └── operations/
 │       ├── optimize.yml
 │       ├── ping-control.yml
@@ -93,6 +99,11 @@ ansible-infrastructure-automation/
 │   ├── core_roles/
 │   └── release_system/
 ├── scripts/
+│   ├── ci-controller-raw-required.py
+│   ├── controller_manager.py
+│   ├── controller_workflow.py
+│   ├── controller-aliases.yml
+│   ├── install-controller.sh
 │   ├── extract-release-notes.py
 │   ├── full-release-qualification.sh
 │   └── validate.sh
@@ -102,6 +113,7 @@ ansible-infrastructure-automation/
     ├── abuse_firewall/
     ├── base_packages/
     ├── cloudflare_dns/
+    ├── controller_backup/
     ├── controller_known_hosts/
     ├── controller_ssh_config/
     ├── dns_resolver/
@@ -390,7 +402,7 @@ This supports both cases:
 
 1. **All managed servers** — gathers facts once, then runs `ssh_security`, `controller_ssh_config`, `cloudflare_dns`, `hostname`, `dns_resolver`, `base_packages`, `speedtest_cli`, `floatip_manager`, and `monitoring` in that order. `floatip_manager` is conditional on Hetzner detection. Controller SSH shortcuts and monitoring targets are generated on the controller.
 2. **`pasarguard_nodes`** — sets `gather_facts: false` and runs `docker`, `pasarguard`, and `pasarguard_watchdog`, followed by `abuse_firewall` only for hosts also in `abuse_protected`.
-3. **`port_forward_nodes`** — gathers facts and runs only `port_forward_manager` on group members. It installs and enables the forwarding tool but does not apply forwarding rules.
+3. **`port_forward_nodes`** — gathers facts and runs only `port_forward_manager` on group members. It installs the forwarding CLI and units without enabling or starting them or applying forwarding rules; existing service states are preserved.
 
 An inventory host runs only the plays whose host groups include it. `all` includes inventory hosts without requiring an explicit `[all]` section. DNS resolver configuration belongs to `dns_resolver`; the native `optimization` role deliberately leaves DNS untouched.
 
@@ -441,7 +453,7 @@ All tracked playbooks and their invocation contracts are summarized below. Host 
 | `playbooks/operations/security-updates.yml` | `all` | Configure unattended security updates | Optional `--limit SERVER_NAME` |
 | `playbooks/operations/optimize.yml` | `common` by default | Explicit host network optimization | `-e optimize_hosts=GROUP_OR_HOST`; check-mode `--check --diff` |
 | `playbooks/operations/ping-control.yml` | `all` | Control IPv4 Ping replies | **Explicitly specify** `-e ping_action=block` or `allow` |
-| `playbooks/operations/show-pasarguard-certificate.yml` | `pasarguard_nodes` | Display X.509 certificate and validity directly from a node | `--limit SERVER_NAME` |
+| `playbooks/operations/show-pasarguard-certificate.yml` | `pasarguard_nodes` | Display primary inventory IPv4, X.509 certificate and validity directly from a node | `--limit SERVER_NAME` |
 
 `--limit` narrows eligible hosts; it does not add a server to a functional group.
 The forwarding tool continues to be managed by the `port_forward_manager`
@@ -669,7 +681,7 @@ The public half is read from the controller path referenced by `vault_ssh_public
 
 ## Ookla Speedtest CLI
 
-`speedtest_cli` installs Ookla Speedtest CLI version `1.2.0` at `/usr/local/bin/speedtest` from the pinned role defaults. The archive is cached under `/var/cache/ookla-speedtest/<version>`. The current role intentionally validates `x86_64`; unsupported architectures fail clearly instead of silently installing the wrong binary.
+`speedtest_cli` installs Ookla Speedtest CLI version `1.2.0` at `/usr/local/bin/speedtest` from the pinned role defaults. The archive is cached at `/var/cache/ookla-speedtest/ookla-speedtest-<version>-linux-x86_64.tgz` and extracted into `/var/cache/ookla-speedtest/<version>/`. The role accepts the vendor build suffix (for example `1.2.0.84`) and skips all cache and network operations when the installed version matches. Otherwise, a matching SHA-256 permits offline cache reuse; missing or invalid archives are downloaded with TLS and checksum verification. The extracted version is verified before installation. Supply the corresponding `speedtest_cli_archive_sha256` when pinning a different release or custom archive. The current role intentionally validates `x86_64`; unsupported architectures fail clearly instead of silently installing the wrong binary.
 
 ## Floating IP Manager
 
@@ -779,13 +791,18 @@ The installer task includes an API key, so only that task uses `no_log: true`
 to protect its command and output. Normal installation/configuration tasks
 remain visible, and state checks prevent repeated installation.
 
-**Show the certificate directly from a node** (public PEM, dates and SHA256
-fingerprint; no controller-side file is created):
+**Show the certificate directly from a node** (primary inventory IPv4, public PEM,
+dates and SHA256 fingerprint; no controller-side file is created):
 
 ```bash
 ansible-playbook playbooks/operations/show-pasarguard-certificate.yml \
   --limit SERVER_NAME
 ```
+
+The displayed primary IPv4 is the node's configured `ansible_host` (the same
+address used by the Cloudflare A record). Secondary addresses and IPv6 are not
+enumerated. If `ansible_host` is not an IPv4 literal, the output reports it as
+unavailable rather than guessing or resolving another address.
 
 The default remote path, shared with the PasarGuard role, is
 `/var/lib/pg-node/certs/ssl_cert.pem`. If a node uses another location,
@@ -924,7 +941,7 @@ Never commit:
 
 The repository has a curated `CHANGELOG.md` and a manual publication workflow in `.github/workflows/release.yml`. Releases are **not** deployments to production hosts.
 
-To publish a subsequent version after the current `v1.1.0`, first update `CHANGELOG.md` with a matching header such as `## [1.1.1] - YYYY-MM-DD`, review/merge the change through `development`, and promote it to `main` after Full Release Qualification succeeds. Then, in GitHub **Actions → Release → Run workflow**, select **main** and provide the version (for example `v1.1.1`). The workflow extracts that changelog entry, checks for an existing release, and creates the tag and release from `main`.
+To publish a version, first update `CHANGELOG.md` with a matching header such as `## [1.2.0] - YYYY-MM-DD`, review/merge the change through `development`, and promote it to `main` after Full Release Qualification succeeds. Wait for the CI run on the merged `main` commit to pass as well. Then, in GitHub **Actions → Release → Run workflow**, select **main** and provide the version (for example `v1.2.0`). The workflow extracts that changelog entry, checks for an existing release, and creates the tag and release from `main`. Keep `main` unchanged between qualification and publication.
 
 Do not rerun publication for an existing tag/version expecting to overwrite it, and do not run it from `development`. Published tags such as `v1.0.0` and `v1.1.0` remain fixed even when newer changes reach `main`. The nftables-only installer was merged after `v1.1.0`; it does not retroactively change that release.
 
@@ -974,7 +991,7 @@ The CI workflow has a stable final status named `CI Gate`.
    - exercises optimization tier/capacity calculations with synthetic host facts
    - renders optimization, firewall, and watchdog artifacts and validates them with Bash syntax checks, ShellCheck, and `systemd-analyze verify`
 
-The additional **Secret Scan** job is required for all pull requests and protected-branch pushes; `CI Gate` fails when it does not succeed.
+The additional **Secret Scan** and **Controller Recovery** jobs are required for all pull requests and protected-branch pushes; `CI Gate` fails when either does not succeed. Controller Recovery runs the real age/Vault/SSH fixture tests and all seven public backup playbooks with the same Ansible pin as the production installer and the Python 3.13 CI toolchain. Repository Validation does not repeat those tests in CI; local `scripts/validate.sh` still runs them by default. The raw Ubuntu controller installer smoke test is additionally required on protected-branch pushes, promotion PRs, manual runs and any development PR that touches controller-related or unclassified paths. Only narrowly allowlisted, unrelated development PR changes skip the raw installer smoke test; the remainder of Controller Recovery always runs. The raw Ubuntu 26.04 container still exercises the operating system's native Python when that test is required.
 
 For normal feature/fix PRs targeting `development`, Full Release Qualification is skipped to keep feedback fast. It becomes mandatory on the protected promotion path to `main`. The final `CI Gate` fails whenever a mandatory release qualification run does not succeed.
 

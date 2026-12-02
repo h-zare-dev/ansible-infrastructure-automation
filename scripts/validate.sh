@@ -55,8 +55,12 @@ echo "==> Checking operational failure and CI security contracts"
 python3 -m unittest discover -s tests/release -p 'test_operational_hardening.py' -v
 
 echo
-echo "==> Testing controller install, encrypted backup and restore fixtures"
-python3 -m unittest discover -s tests/release -p 'test_controller_*.py' -v
+if [[ "${CI_CONTROLLER_TESTS_IN_RECOVERY_JOB:-false}" == "true" ]]; then
+  echo "==> Controller recovery fixtures run once in the mandatory Controller Recovery CI job"
+else
+  echo "==> Testing controller install, encrypted backup and restore fixtures"
+  python3 -m unittest discover -s tests/release -p 'test_controller_*.py' -v
+fi
 
 echo
 echo "==> Checking Ubuntu controller installer shell syntax"
@@ -107,6 +111,7 @@ pem_lines = lines[start + 1:end]
 assert pem_lines, "Missing certificate Base64 body"
 assert all(re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", line) for line in pem_lines), "Malformed PEM body"
 assert all(len(line) <= 64 for line in pem_lines), "Unexpected PEM line length"
+assert lines.count("Primary IPv4: 192.0.2.10") == 1, "Missing or duplicate primary inventory IPv4"
 assert "sha256 Fingerprint=" in plain, "Missing SHA256 metadata"
 assert "notBefore=" in plain and "notAfter=" in plain, "Missing validity metadata"
 assert r"\n" not in "\n".join(lines[start:end + 1]), "Escaped newlines in certificate block"
