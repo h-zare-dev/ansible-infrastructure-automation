@@ -10,6 +10,7 @@ name: CI
     branches:
       - development
       - main
+      - feature/controller-backup-workflow
   workflow_dispatch:
 
 permissions:
@@ -186,7 +187,7 @@ jobs:
 
       - name: Exercise all seven public backup playbooks and real isolated timer
         env:
-          CONTROLLER_RAW_INSTALL: ${{ matrix.ansible == '2.21.5' }}
+          CONTROLLER_RAW_INSTALL: ${{ matrix.ansible == '2.21.5' && 'true' || 'false' }}
         run: bash tests/release/controller_workflow_playbooks.sh
 
   secret-scan:
@@ -258,7 +259,8 @@ jobs:
       github.head_ref == 'fix/bootstrap-update-last-grub-preflight' ||
       github.head_ref == 'feature/floatip-latest-stable-release' ||
       github.head_ref == 'fix/controller-vault-identity-isolation' ||
-      github.head_ref == 'feature/controller-backup-workflow'
+      github.head_ref == 'feature/controller-backup-workflow' ||
+      github.ref == 'refs/heads/feature/controller-backup-workflow'
 
     steps:
       - name: Checkout repository
@@ -324,7 +326,8 @@ jobs:
                 "${GITHUB_HEAD_REF:-}" == "fix/bootstrap-update-last-grub-preflight" ||
                 "${GITHUB_HEAD_REF:-}" == "feature/floatip-latest-stable-release" ||
                 "${GITHUB_HEAD_REF:-}" == "fix/controller-vault-identity-isolation" ||
-                "${GITHUB_HEAD_REF:-}" == "feature/controller-backup-workflow" ]]; then
+                "${GITHUB_HEAD_REF:-}" == "feature/controller-backup-workflow" ||
+                "$GITHUB_REF" == "refs/heads/feature/controller-backup-workflow" ]]; then
             require_release=true
           fi
 
