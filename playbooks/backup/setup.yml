@@ -10,7 +10,7 @@
 
   vars_prompt:
     - name: controller_setup_password
-      prompt: Recovery password (16+ characters; blank keeps existing)
+      prompt: Recovery password (12+ characters; blank keeps existing)
       private: true
       default: ""
     - name: controller_setup_confirm
