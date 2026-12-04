@@ -49,7 +49,7 @@ if and only if it can verify:
 This status is shown as `resume_key`. No extra recovery allowlist,
 manual Bootstrap or manually created Marker is needed. If the key cannot
 be verified, the host remains `needs_adoption`. Unknown hardening,
-invalid Markers and unreachable hosts remain fail-closed. The final Marker
+invalid Markers and unreachable hosts remain excluded from provisioning. The final Marker
 is still written only after completing the OS upgrade and any required
 reboot.
 
@@ -87,12 +87,12 @@ a working key with an unrelated one. Operators must still independently
 verify the server host fingerprint and that the matching private key is
 available to the Ansible controller. Without a key match, the host stays
 unmodified for review.
-Raw probe failures and passwords are suppressed in the logs. Each optional
-SSH-auth/authorized-key probe that cannot connect prints a neutral
-`probe unavailable` message and proceeds to the next eligible check; no red
-`UNREACHABLE!` error is shown for these intentionally ignored probes. If
-both authentication methods fail, the host is still classified as
-`unreachable` and a normal changing run fails at the final assertion.
+Raw probe failures and passwords are suppressed in the logs. Optional
+key-only probe failures print a neutral fallback message; a failed password
+probe defers its output to host classification. If neither probe succeeds,
+the host is shown as `FAIL (unreachable; skipped)` and remains listed in
+the discovery summary. Unreachable discovery hosts are not bootstrapped and
+do not cause the entire run to fail.
 Unrelated Bootstrap, connection-recovery, update, and reboot failures retain
 their normal error output. This is implemented by `quiet_bootstrap_auth`,
 a small subclass of the standard Ansible stdout callback; the public PEM
@@ -157,9 +157,11 @@ the exact official authorized SSH key. There is no resume parameter.
 Unverified partially configured hosts retain `needs_adoption`, and invalid
 Markers are never overwritten by automatic discovery.
 
-After processing eligible new hosts, unresolved inventory states cause
-a non-success summary to avoid falsely claiming the fleet is fully onboarded.
-Use preview first and a new disposable canary before a large rollout.
+After processing eligible new hosts, unresolved security and adoption
+states still cause a non-success result. Unreachable discovery hosts are
+reported and skipped without failing otherwise successful runs. Actual
+Bootstrap task failures remain fatal. Use preview first and a new
+disposable canary before a large rollout.
 
 ## Coverage
 

@@ -117,6 +117,31 @@ class BootstrapPlaybookContracts(unittest.TestCase):
         self.assertTrue(all(t.get("run_once") and t.get("delegate_to") == "localhost" for t in auto[2]["tasks"]))
         self.assertNotIn("bootstrap_candidates", read("inventory/hosts.example.ini"))
 
+    def test_unreachable_discovery_hosts_are_reported_but_not_fatal(self):
+        from jinja2 import Environment
+
+        auto = load("playbooks/bootstrap-auto.yml")
+        display = next(t for t in auto[0]["tasks"] if t["name"] == "Display discovery result without secrets")
+        template = Environment().from_string(display["ansible.builtin.debug"]["msg"])
+        self.assertEqual(
+            template.render(inventory_hostname="offline", bootstrap_auto_status="unreachable"),
+            "offline: FAIL (unreachable; skipped)",
+        )
+        self.assertEqual(
+            template.render(inventory_hostname="healthy", bootstrap_auto_status="managed"),
+            "healthy: managed",
+        )
+        summary = auto[2]["tasks"][0]["ansible.builtin.debug"]["msg"]
+        self.assertIn("__bootstrap_auto_status_unreachable", summary["unreachable"])
+        guard = auto[2]["tasks"][1]["ansible.builtin.assert"]["that"]
+        self.assertFalse(any("unreachable" in condition for condition in guard))
+        for state in ("needs_adoption", "invalid_marker", "review_hardening",
+                      "managed_key_unavailable", "key_only_unmanaged"):
+            self.assertIn(
+                "groups.get('__bootstrap_auto_status_" + state + "', []) | length == 0",
+                guard,
+            )
+
     def test_auto_uses_full_inventory_batch_and_manual_stays_sequential(self):
         from jinja2 import Environment
 
