@@ -32,7 +32,7 @@ optimization_tiers:
     somaxconn: 8192
     netdev_backlog: 16384
     buffer_bytes: 8388608
-    conntrack_max: 65536
+    conntrack_max: 262144
   M:
     ram_max_mb: 6144
     somaxconn: 16384

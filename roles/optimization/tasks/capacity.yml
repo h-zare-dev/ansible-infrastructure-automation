@@ -16,20 +16,39 @@
   ansible.builtin.set_fact:
     optimization_tier: "{{ optimization_tiers[optimization_tier_name] }}"
 
+- name: Calculate RAM-budgeted conntrack ceiling
+  ansible.builtin.set_fact:
+    optimization_conntrack_ram_ceiling: >-
+      {{
+        [4194304, [65536,
+          ((ansible_facts['memtotal_mb'] | int) * 512 // 65536) * 65536
+        ] | max] | min
+      }}
+
 - name: Calculate workload-aware conntrack target
   ansible.builtin.set_fact:
     optimization_conntrack_workload_target: >-
       {{
         [
-          4194304,
-          [
-            65536,
-            ((optimization_expected_users | int) * 36)
-          ] | max
-        ] | min
-        if (optimization_expected_users | int) > 0
-        else (optimization_tier['conntrack_max'] | int)
+          optimization_tier['conntrack_max'] | int,
+          (optimization_expected_users | int) * 36,
+          (((optimization_live_sysctl['net.netfilter.nf_conntrack_count'] | int)
+            * 2 + 65535) // 65536) * 65536
+        ] | max
       }}
+
+- name: Warn when new conntrack capacity is constrained by RAM
+  ansible.builtin.debug:
+    msg: >-
+      Requested conntrack capacity={{ optimization_conntrack_workload_target }},
+      RAM-budgeted ceiling={{ optimization_conntrack_ram_ceiling }}.
+      Existing higher live capacity is preserved. Add RAM or split traffic
+      if conntrack pressure remains high.
+  when: >-
+    (optimization_conntrack_workload_target | int) >
+    (optimization_conntrack_ram_ceiling | int)
+    or (optimization_live_sysctl['net.netfilter.nf_conntrack_max'] | int) >
+    (optimization_conntrack_ram_ceiling | int)
 
 - name: Calculate safe scalar ceilings
   ansible.builtin.set_fact:
@@ -56,7 +75,8 @@
       {{ [optimization_live_sysctl['net.core.optmem_max'] | int, 131072] | max }}
     optimization_conntrack_max: >-
       {{ [optimization_live_sysctl['net.netfilter.nf_conntrack_max'] | int,
-          optimization_conntrack_workload_target | int] | max }}
+          [optimization_conntrack_workload_target | int,
+           optimization_conntrack_ram_ceiling | int] | min] | max }}
     optimization_file_max: >-
       {{ [optimization_live_sysctl['fs.file-max'] | int, 2097152] | max }}
     optimization_nr_open: >-
@@ -97,7 +117,7 @@
 
 - name: Estimate conntrack memory pressure for expected users
   ansible.builtin.set_fact:
-    optimization_conntrack_ram_mb: "{{ (optimization_conntrack_max | int) * 300 // 1048576 }}"
+    optimization_conntrack_ram_mb: "{{ (optimization_conntrack_max | int) * 512 // 1048576 }}"
     optimization_proxy_ram_mb: "{{ (optimization_expected_users | int) // 2 }}"
   when: (optimization_expected_users | int) > 0
 
