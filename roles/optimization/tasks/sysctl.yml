@@ -6,7 +6,25 @@
     owner: root
     group: root
     mode: "0644"
+  register: optimization_sysctl_profile
   notify: Apply optimization sysctl
+
+- name: Reapply unchanged profile if live conntrack settings drifted
+  ansible.builtin.command:
+    argv:
+      - sysctl
+      - -p
+      - "{{ optimization_sysctl_file }}"
+  changed_when: true
+  when:
+    - not ansible_check_mode
+    - not optimization_sysctl_profile.changed
+    - >-
+      (optimization_live_sysctl['net.netfilter.nf_conntrack_max'] | int) !=
+      (optimization_conntrack_max | int)
+      or (optimization_conntrack_buckets_writable | bool and
+          (optimization_live_sysctl['net.netfilter.nf_conntrack_buckets'] | int) !=
+          (optimization_conntrack_buckets | int))
 
 - name: Optionally switch the live root qdisc
   ansible.builtin.command:

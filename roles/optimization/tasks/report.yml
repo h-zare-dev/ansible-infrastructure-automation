@@ -10,6 +10,18 @@
   failed_when: false
   check_mode: false
 
+- name: Warn when live conntrack usage is high
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: live conntrack usage is at least 70% of the configured target.
+      Check kernel drops, connection lifetimes and available memory.
+  when:
+    - not ansible_check_mode
+    - optimization_conntrack_count.rc == 0
+    - >-
+      (optimization_conntrack_count.stdout | trim | int) * 100 >=
+      (optimization_conntrack_max | int) * 70
+
 - name: Capture network counters after tuning
   ansible.builtin.shell: |
     set -o pipefail

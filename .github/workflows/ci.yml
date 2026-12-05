@@ -65,6 +65,9 @@ jobs:
           CI_CONTROLLER_TESTS_IN_RECOVERY_JOB: 'true'
         run: ./scripts/validate.sh
 
+      - name: Validate optimization capacity regressions
+        run: ansible-playbook -i localhost, tests/release/optimization_contract.yml
+
       - name: Validate sanitized inventory contract
         shell: bash
         run: |

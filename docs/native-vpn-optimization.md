@@ -71,15 +71,28 @@ capacity value.
 
 | Tier | RAM | somaxconn | netdev backlog | buffer ceiling | conntrack target |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| S | <= 1.5 GB | 8,192 | 16,384 | 8 MiB | 65,536 |
+| S | <= 1.5 GB | 8,192 | 16,384 | 8 MiB | 262,144 |
 | M | <= 6 GB | 16,384 | 32,768 | 16 MiB | 262,144 |
 | L | <= 24 GB | 32,768 | 65,536 | 32 MiB | 1,048,576 |
 | XL | > 24 GB | 65,535 | 65,536 | 64 MiB | 2,097,152 |
 
-When `optimization_expected_users > 0`, the role calculates conntrack demand
-from the expected online-user count, clamps it to a bounded range, estimates
-conntrack/proxy memory pressure, and warns when the requested capacity is too
-aggressive for available RAM. Buffer ceilings remain RAM-tier based.
+Conntrack sizing uses the largest of the tier target, twice the observed live
+entry count (rounded up to a 65,536-entry boundary), and 36 entries per
+explicitly expected online user. Newly requested capacity is bounded by an
+estimated 25% of total RAM at 512 bytes per entry, rounded down to a
+65,536-entry boundary, with a 65,536 floor and a 4,194,304 absolute ceiling.
+This is a sizing heuristic, not a hard kernel memory limit; actual entry and
+extension costs vary. An already-higher live limit is never lowered, even
+above the budget, and a warning is emitted in that case.
+
+The 927 MiB saturated forwarder regression (65,536 live entries) now targets
+262,144 entries without flushing conntrack or restarting networking.
+Very small hosts remain memory-budgeted. The existing bucket sizing is
+retained (one quarter of the target up to 262,144 buckets, preserving higher
+live values, applied only when writable). The role re-applies an unchanged
+managed sysctl profile when live conntrack values drift and warns at 70%
+utilization. This is a point-in-time warning, not continuous monitoring.
+Buffer ceilings remain RAM-tier based.
 
 ## Defaults
 
