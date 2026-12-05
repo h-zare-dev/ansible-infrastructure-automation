@@ -89,9 +89,11 @@ The 927 MiB saturated forwarder regression (65,536 live entries) now targets
 262,144 entries without flushing conntrack or restarting networking.
 Very small hosts remain memory-budgeted. The existing bucket sizing is
 retained (one quarter of the target up to 262,144 buckets, preserving higher
-live values, applied only when writable). The role re-applies an unchanged
-managed sysctl profile when live conntrack values drift and warns at 70%
-utilization. This is a point-in-time warning, not continuous monitoring.
+live values, applied only when writable). Verification checks the live
+bucket count is at least the requested count when writable, allowing kernel
+rounding, and the report includes both actual and target values. For an
+unchanged managed sysctl profile, the role restores only drifted conntrack
+settings and warns at 70% utilization. This is a point-in-time warning, not continuous monitoring.
 Buffer ceilings remain RAM-tier based.
 
 ## Defaults

@@ -154,7 +154,7 @@
       ' /proc/net/snmp
     )"
     drops="$(
-      awk 'NR > 2 {rx += $5; tx += $12} END {print rx + tx + 0}' /proc/net/dev
+      awk 'NR > 2 {rx += $5; tx += $13} END {print rx + tx + 0}' /proc/net/dev
     )"
     printf '%s %s\n' "$tcp_values" "$drops"
   args:

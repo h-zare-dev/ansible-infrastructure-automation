@@ -9,22 +9,23 @@
   register: optimization_sysctl_profile
   notify: Apply optimization sysctl
 
-- name: Reapply unchanged profile if live conntrack settings drifted
+- name: Restore only drifted live conntrack settings when profile is unchanged
   ansible.builtin.command:
     argv:
       - sysctl
-      - -p
-      - "{{ optimization_sysctl_file }}"
-  changed_when: true
+      - -w
+      - "{{ item.key }}={{ item.value }}"
+  loop:
+    - key: net.netfilter.nf_conntrack_max
+      value: "{{ optimization_conntrack_max }}"
+    - key: net.netfilter.nf_conntrack_buckets
+      value: "{{ optimization_conntrack_buckets }}"
   when:
     - not ansible_check_mode
     - not optimization_sysctl_profile.changed
-    - >-
-      (optimization_live_sysctl['net.netfilter.nf_conntrack_max'] | int) !=
-      (optimization_conntrack_max | int)
-      or (optimization_conntrack_buckets_writable | bool and
-          (optimization_live_sysctl['net.netfilter.nf_conntrack_buckets'] | int) !=
-          (optimization_conntrack_buckets | int))
+    - item.key != 'net.netfilter.nf_conntrack_buckets' or optimization_conntrack_buckets_writable | bool
+    - (optimization_live_sysctl[item.key] | int) < (item.value | int)
+  changed_when: true
 
 - name: Optionally switch the live root qdisc
   ansible.builtin.command:

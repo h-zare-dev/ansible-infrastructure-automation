@@ -39,7 +39,7 @@
       ' /proc/net/snmp
     )"
     drops="$(
-      awk 'NR > 2 {rx += $5; tx += $12} END {print rx + tx + 0}' /proc/net/dev
+      awk 'NR > 2 {rx += $5; tx += $13} END {print rx + tx + 0}' /proc/net/dev
     )"
     printf '%s %s\n' "$tcp_values" "$drops"
   args:
@@ -80,6 +80,7 @@
       - "profile={{ optimization_profile }} tier={{ optimization_tier_name }} ram={{ ansible_facts['memtotal_mb'] }}MB"
       - "interface={{ optimization_default_iface }} congestion={{ optimization_congestion_control }} default_qdisc={{ optimization_default_qdisc }}"
       - "buffers={{ optimization_rmem_max }}/{{ optimization_wmem_max }} conntrack={{ optimization_conntrack_count.stdout | default('n/a') | trim }}/{{ optimization_conntrack_max }}"
+      - "conntrack_buckets_live={{ optimization_conntrack_buckets_after.stdout | trim }} target={{ optimization_conntrack_buckets }} writable={{ optimization_conntrack_buckets_writable | bool }}"
       - "somaxconn={{ optimization_somaxconn }} backlog={{ optimization_netdev_backlog }} nofile={{ optimization_nofile_limit if optimization_manage_limits else 'unmanaged' }}"
       - "reserved_ports={{ optimization_reserved_ports_value | default('none') }}"
       - "counter_delta(retrans,total_tcp_segments,iface_drops)={{ optimization_network_counter_delta | default('n/a') }}"

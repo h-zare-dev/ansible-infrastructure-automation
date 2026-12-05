@@ -97,6 +97,32 @@
         loop_var: optimization_case
         label: "{{ optimization_case.name }}"
 
+    - name: Verify the interface drop counter expressions against a synthetic proc row
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import re
+            import subprocess
+            from pathlib import Path
+
+            fixture = (
+                "header1\nheader2\n"
+                "eth0: 100 10 2 3 0 0 0 0 200 20 7 11 0 0 0 0\n"
+            )
+            for name in ("preflight.yml", "report.yml"):
+                source = Path("../../roles/optimization/tasks", name).read_text()
+                pattern = r"awk '([^']+)' /proc/net/dev"
+                program = re.search(pattern, source).group(1)
+                result = subprocess.check_output(
+                    ["awk", program], input=fixture, text=True
+                ).strip()
+                assert result == "14", (name, result)
+      args:
+        chdir: "{{ playbook_dir }}"
+      changed_when: false
+
     - name: Assert workload-aware conntrack ceiling remains bounded
       ansible.builtin.assert:
         that:

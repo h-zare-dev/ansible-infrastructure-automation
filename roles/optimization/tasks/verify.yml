@@ -38,6 +38,24 @@
       fs.nr_open: "{{ optimization_nr_open }}"
       vm.max_map_count: "{{ optimization_max_map_count }}"
 
+- name: Read and verify live conntrack hash buckets
+  ansible.builtin.command:
+    argv:
+      - sysctl
+      - -n
+      - net.netfilter.nf_conntrack_buckets
+  register: optimization_conntrack_buckets_after
+  changed_when: false
+  check_mode: false
+  failed_when: >-
+    optimization_conntrack_buckets_after.rc != 0 or
+    (
+      not ansible_check_mode and
+      optimization_conntrack_buckets_writable | bool and
+      (optimization_conntrack_buckets_after.stdout | trim | int) <
+      (optimization_conntrack_buckets | int)
+    )
+
 - name: Capture default IPv4 route after tuning
   ansible.builtin.command:
     argv:
