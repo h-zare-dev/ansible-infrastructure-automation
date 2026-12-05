@@ -6,6 +6,25 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-05
+
+Patch release fixing Auto Bootstrap discovery reporting for offline hosts.
+
+### Fixed
+- Report unreachable discovery hosts as `FAIL (unreachable; skipped)`
+  without failing successful Bootstrap operations on other inventory hosts.
+- Keep the SSH key-to-password fallback informational and report the failed
+  password probe at final host classification rather than as a duplicate error.
+- Preserve actual provisioning failures, security and adoption assertions,
+  the manual Bootstrap workflow, and the final-only completion Marker.
+
+### Validation
+- Cover unreachable discovery in both preview and normal runs with isolated
+  CI fixtures; verify zero exit status, no provisioning, and no fatal output.
+- Operator validation: 14 hosts, 11 already managed, one newly bootstrapped
+  successfully through reboot and completion Marker, and two unreachable
+  hosts skipped; final assertions passed and every recap row had zero failures.
+
 ## [1.2.0] - 2026-12-02
 
 Adds encrypted controller disaster recovery, safer automatic fleet onboarding,
