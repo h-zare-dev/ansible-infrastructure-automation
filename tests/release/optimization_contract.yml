@@ -16,6 +16,7 @@
       net.core.optmem_max: 20480
       net.ipv4.tcp_max_syn_backlog: 4096
       net.netfilter.nf_conntrack_max: 131072
+      net.netfilter.nf_conntrack_count: 0
       net.netfilter.nf_conntrack_buckets: 32768
       fs.file-max: 1048576
       fs.nr_open: 1048576
@@ -36,19 +37,56 @@
       - name: small
         memtotal_mb: 1024
         expected_tier: S
+        expected_max: 262144
+      - name: saturated-one-gib-forwarder
+        memtotal_mb: 927
+        expected_tier: S
+        live_max: 65536
+        live_count: 65536
+        live_buckets: 16384
+        expected_max: 262144
+      - name: stable-rerun-one-gib-forwarder
+        memtotal_mb: 927
+        expected_tier: S
+        live_max: 262144
+        live_count: 76562
+        live_buckets: 65536
+        expected_max: 262144
+      - name: tiny-host-memory-budget
+        memtotal_mb: 256
+        expected_tier: S
+        live_max: 65536
+        live_count: 65536
+        expected_max: 131072
+      - name: preserve-higher-live-limit
+        memtotal_mb: 927
+        expected_tier: S
+        live_max: 524288
+        live_count: 76562
+        expected_max: 524288
+      - name: busy-medium-host
+        memtotal_mb: 4096
+        expected_tier: M
+        live_max: 262144
+        live_count: 240000
+        expected_max: 524288
       - name: medium
         memtotal_mb: 4096
         expected_tier: M
+        expected_max: 262144
       - name: large
         memtotal_mb: 16384
         expected_tier: L
+        expected_max: 1048576
       - name: extra-large
         memtotal_mb: 32768
         expected_tier: XL
+        expected_max: 2097152
       - name: workload-capped
         memtotal_mb: 4096
         expected_tier: M
         expected_users: 200000
+        expected_max: 2097152
 
   tasks:
     - name: Exercise every optimization capacity tier
@@ -58,6 +96,32 @@
       loop_control:
         loop_var: optimization_case
         label: "{{ optimization_case.name }}"
+
+    - name: Verify the interface drop counter expressions against a synthetic proc row
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import re
+            import subprocess
+            from pathlib import Path
+
+            fixture = (
+                "header1\nheader2\n"
+                "eth0: 100 10 2 3 0 0 0 0 200 20 7 11 0 0 0 0\n"
+            )
+            for name in ("preflight.yml", "report.yml"):
+                source = Path("../../roles/optimization/tasks", name).read_text()
+                pattern = r"awk '([^']+)' /proc/net/dev"
+                program = re.search(pattern, source).group(1)
+                result = subprocess.check_output(
+                    ["awk", program], input=fixture, text=True
+                ).strip()
+                assert result == "14", (name, result)
+      args:
+        chdir: "{{ playbook_dir }}"
+      changed_when: false
 
     - name: Assert workload-aware conntrack ceiling remains bounded
       ansible.builtin.assert:

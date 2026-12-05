@@ -6,6 +6,28 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-05
+
+Patch release fixing conntrack exhaustion on low-memory network forwarders.
+
+### Fixed
+
+- Raise the small-host conntrack target to 262,144 entries, with RAM-budgeted
+  sizing based on live connection counts and optional expected user demand.
+- Preserve higher existing limits, restore drifted conntrack settings, verify
+  live hash buckets when writable, and warn at 70% utilization.
+- Correct the interface transmit-drop counter in optimization reports.
+
+### Validation
+
+- Exercise ten capacity cases, including the saturated 927 MiB forwarder,
+  stable reruns, memory-budget constraints and higher existing limits.
+- Run the capacity and interface-counter regressions in regular PR CI.
+- Operator validation: Optimize completed on 13 reachable hosts with zero
+  failed tasks; one existing SSH-unreachable host was excluded from tuning.
+  The affected forwarder's live limit and bucket count were verified at
+  262,144 and 65,536 respectively.
+
 ## [1.2.1] - 2026-12-05
 
 Patch release fixing Auto Bootstrap discovery reporting for offline hosts.
@@ -234,7 +256,9 @@ First stable release of the Ansible infrastructure automation project.
 - Cloudflare provider changes and real kernel/network optimization behavior remain production/canary responsibilities rather than CI-side actions.
 - FloatIP Manager installation is independent from live Floating IP configuration by design.
 
-[Unreleased]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.2.1...v1.2.2
+[1.2.1]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/h-zare-dev/ansible-infrastructure-automation/releases/tag/v1.0.0
