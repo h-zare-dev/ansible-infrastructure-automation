@@ -142,28 +142,30 @@ ansible-playbook -i "$INVENTORY" -c local playbooks/bootstrap-auto.yml \
 echo
 echo "==> Checking optional SSH fallback logging without hiding real failures"
 python3 -m unittest discover -s tests/release -p 'test_quiet_bootstrap_auth.py' -v
-# On CI, force both optional probes to connect to a CLOSED local TCP port.
-# Discovery-only mode must classify the host as unreachable without printing
-# an expected red SSH-auth error or contacting any production host.
-quiet_fallback_log="$(mktemp)"
-if ! ansible-playbook -i "$INVENTORY" playbooks/bootstrap-auto.yml \
-  --limit node-01 \
-  -e '{"ansible_host":"127.0.0.1","ansible_port":1,"ansible_user":"root","vault_ansible_password":"ci-fixture-only","bootstrap_auto_discover_only":true}' \
-  >"$quiet_fallback_log" 2>&1; then
+# Force both optional probes to connect to a CLOSED local TCP port.
+# Both preview and normal runs must report the affected host once, skip
+# provisioning, and return success without an inventory-wide fatal error.
+for discovery_only in true false; do
+  quiet_fallback_log="$(mktemp)"
+  if ! ansible-playbook -i "$INVENTORY" playbooks/bootstrap-auto.yml \
+    --limit node-01 \
+    -e "{\"ansible_host\":\"127.0.0.1\",\"ansible_port\":1,\"ansible_user\":\"root\",\"vault_ansible_password\":\"ci-fixture-only\",\"bootstrap_auto_discover_only\":$discovery_only}" \
+    >"$quiet_fallback_log" 2>&1; then
+    cat "$quiet_fallback_log"
+    rm -f -- "$quiet_fallback_log"
+    exit 1
+  fi
   cat "$quiet_fallback_log"
+  grep -Fq 'probe: [node-01] (trying initial password)' "$quiet_fallback_log"
+  test "$(grep -Fc '"msg": "node-01: FAIL (unreachable; skipped)"' "$quiet_fallback_log")" -eq 1
+  grep -Fq '"unreachable": [' "$quiet_fallback_log"
+  if grep -Eq 'UNREACHABLE!|fatal:|\[ERROR\]|[.][.][.]ignoring|changed=[1-9]|failed=[1-9]|unreachable=[1-9]|initial password did not connect|TASK \[Gathering Facts\]' "$quiet_fallback_log"; then
+    echo "ERROR: unreachable discovery host generated an error or entered provisioning."
+    rm -f -- "$quiet_fallback_log"
+    exit 1
+  fi
   rm -f -- "$quiet_fallback_log"
-  exit 1
-fi
-cat "$quiet_fallback_log"
-grep -Fq 'probe unavailable: [node-01] (SSH Key did not connect;' "$quiet_fallback_log"
-grep -Fq 'probe unavailable: [node-01] (initial password did not connect;' "$quiet_fallback_log"
-grep -Fq '"msg": "node-01: unreachable"' "$quiet_fallback_log"
-if grep -Eq 'UNREACHABLE!|fatal:|\[ERROR\]|[.][.][.]ignoring|changed=[1-9]' "$quiet_fallback_log"; then
-  echo "ERROR: optional SSH probe incorrectly generated red error output."
-  rm -f -- "$quiet_fallback_log"
-  exit 1
-fi
-rm -f -- "$quiet_fallback_log"
+done
 
 echo
 echo "==> Checking zero-candidate Auto Bootstrap remains warning-free and idempotent"

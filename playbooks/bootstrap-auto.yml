@@ -113,7 +113,9 @@
 
     - name: Display discovery result without secrets
       ansible.builtin.debug:
-        msg: "{{ inventory_hostname }}: {{ bootstrap_auto_status }}"
+        msg: >-
+          {{ inventory_hostname }}: {{ 'FAIL (unreachable; skipped)'
+             if bootstrap_auto_status == 'unreachable' else bootstrap_auto_status }}
 
     - name: Group status in memory for summary
       ansible.builtin.group_by:
@@ -165,6 +167,8 @@
           unreachable: "{{ groups.get('__bootstrap_auto_status_unreachable', []) | sort }}"
           discovery_only: "{{ bootstrap_auto_discover_only | bool }}"
 
+    # Unreachable discovery hosts are already reported and skipped. They must
+    # not fail successful Bootstrap operations on other inventory hosts.
     - name: Fail rather than silently accept unresolved inventory hosts  # noqa: run-once[task]
       delegate_to: localhost
       become: false
@@ -176,7 +180,6 @@
           - groups.get('__bootstrap_auto_status_review_hardening', []) | length == 0
           - groups.get('__bootstrap_auto_status_managed_key_unavailable', []) | length == 0
           - groups.get('__bootstrap_auto_status_key_only_unmanaged', []) | length == 0
-          - groups.get('__bootstrap_auto_status_unreachable', []) | length == 0
         fail_msg: >-
           Some hosts could not safely be auto-bootstrapped. See their status
           above and docs/auto-bootstrap.md for controlled recovery.

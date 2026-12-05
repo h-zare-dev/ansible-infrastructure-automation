@@ -31,7 +31,7 @@ class QuietBootstrapProbeTests(unittest.TestCase):
         self.display = MagicMock()
         self.callback._display = self.display
 
-    def test_all_three_expected_fallbacks_produce_neutral_messages(self):
+    def test_expected_fallbacks_are_neutral_or_deferred_to_classification(self):
         with patch.object(DefaultCallback, "v2_runner_on_unreachable") as parent:
             for name, (register, message) in _PROBES.items():
                 with self.subTest(name=name):
@@ -40,6 +40,9 @@ class QuietBootstrapProbeTests(unittest.TestCase):
                     self.callback.v2_runner_on_unreachable(
                         event(name, {register: "_task.polymorphic_result"})
                     )
+                    if message is None:
+                        self.display.display.assert_not_called()
+                        continue
                     printed = self.display.display.call_args.args[0]
                     self.assertIn("Yotta-TR", printed)
                     self.assertIn(message, printed)
