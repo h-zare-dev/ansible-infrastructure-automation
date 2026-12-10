@@ -53,6 +53,7 @@ python3 -m unittest discover -s tests/release -p 'test_grub_preflight.py' -v
 echo
 echo "==> Checking operational failure and CI security contracts"
 python3 -m unittest discover -s tests/release -p 'test_operational_hardening.py' -v
+python3 -m unittest discover -s tests/release -p 'test_network_policies.py' -v
 
 echo
 if [[ "${CI_CONTROLLER_TESTS_IN_RECOVERY_JOB:-false}" == "true" ]]; then
