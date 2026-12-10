@@ -127,8 +127,11 @@ expected_managed_roles = [
     "speedtest_cli",
     "floatip_manager",
     "monitoring",
+    "ping_control",
+    "iran_ip_block",
 ]
 assert managed_roles == expected_managed_roles, managed_roles
+assert load_yaml('playbooks/operations/ping-control.yml')[0]['roles'] == ['ping_control']
 
 node_roles = [role_name(item) for item in site[1]["roles"]]
 assert node_roles == [

@@ -1,0 +1,82 @@
+"""Offline contracts for the host-only network policy roles."""
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch, call
+import subprocess
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+ROLE = ROOT / "roles/iran_ip_block"
+SPEC = importlib.util.spec_from_file_location(
+    "iran_block", ROLE / "files/iran-ip-block.py"
+)
+MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MODULE)
+
+
+class NetworkPolicies(unittest.TestCase):
+    def test_validate_and_collapse(self):
+        self.assertEqual(MODULE.parse("8.8.8.0/25\n8.8.8.128/25\n", 4, 1),
+                         ["8.8.8.0/24"])
+        for value in ("0.0.0.0/0", "10.0.0.0/8", "2001:4860::/32", "bad"):
+            with self.assertRaises(ValueError):
+                MODULE.parse(value, 4, 1)
+        with self.assertRaises(ValueError):
+            MODULE.parse("8.8.8.0/24", 4)
+
+    def test_only_owned_output_table(self):
+        rules = MODULE.render([["8.8.8.0/24"], ["2001:4860::/32"]], True)
+        self.assertTrue(rules.startswith("delete table inet ansible_iran_block\n"))
+        self.assertIn("hook output", rules)
+        self.assertIn("ct direction reply return", rules)
+        self.assertIn("ip daddr @iran_ipv4 drop", rules)
+        self.assertIn("ip6 daddr @iran_ipv6 drop", rules)
+        for forbidden in ("flush ruleset", "hook forward", "hook input"):
+            self.assertNotIn(forbidden, rules)
+
+    def test_atomic_validation_before_apply(self):
+        data = [["8.8.8.0/24"], ["2001:4860::/32"]]
+        with patch.object(MODULE, "nft") as nft:
+            self.assertTrue(MODULE.apply(data, None, False))
+            rules = MODULE.render(data, False)
+            self.assertEqual(nft.call_args_list, [
+                call("-c", "-f", "-", input=rules, check=True),
+                call("-f", "-", input=rules, check=True),
+            ])
+        with patch.object(MODULE, "nft", side_effect=subprocess.CalledProcessError(1, "nft")) as nft:
+            with self.assertRaises(subprocess.CalledProcessError):
+                MODULE.apply(data, None, False)
+            self.assertEqual(nft.call_count, 1)
+
+    def test_failed_download_preserves_cache(self):
+        data = [["8.8.8.0/24"], ["2001:4860::/32"]]
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(MODULE, "STATE", Path(directory)), \
+                 patch.object(MODULE, "exists", return_value=True), \
+                 patch.object(MODULE, "read_cache", return_value=data), \
+                 patch.object(MODULE, "fetch", side_effect=OSError), \
+                 patch.object(MODULE, "apply", return_value=False) as apply, \
+                 patch.object(MODULE.sys, "argv", ["update"]):
+                MODULE.main()
+                apply.assert_called_once_with(data, data, True)
+
+    def test_ping_policy_contract(self):
+        role = ROOT / "roles/ping_control"
+        tasks = yaml.safe_load((role / "tasks/main.yml").read_text())
+        policies = [task["ansible.posix.sysctl"] for task in tasks
+                    if "ansible.posix.sysctl" in task]
+        self.assertEqual({p["name"] for p in policies}, {
+            "net.ipv4.icmp_echo_ignore_all", "net.ipv6.icmp.echo_ignore_all"})
+        for policy in policies:
+            self.assertTrue(policy["sysctl_set"])
+            self.assertFalse(policy["reload"])
+            self.assertIn("ping_control_action == 'block'", policy["value"])
+        defaults = yaml.safe_load((role / "defaults/main.yml").read_text())
+        self.assertIn("ping_action", defaults["ping_control_action"])
+
+
+if __name__ == "__main__":
+    unittest.main()
