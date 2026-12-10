@@ -1,0 +1,2 @@
+---
+ping_control_action: "{{ ping_action | default('allow') }}"

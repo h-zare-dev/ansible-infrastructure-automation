@@ -13,6 +13,8 @@
     - speedtest_cli
     - floatip_manager
     - monitoring
+    - ping_control
+    - iran_ip_block
 
 - name: Configure PasarGuard nodes
   hosts: pasarguard_nodes

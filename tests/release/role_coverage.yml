@@ -23,3 +23,5 @@ contract_only:
   - controller_backup
   - docker
   - optimization
+  - iran_ip_block
+  - ping_control

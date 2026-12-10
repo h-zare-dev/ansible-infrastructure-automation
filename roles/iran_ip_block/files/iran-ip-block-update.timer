@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh Iran destination IP list daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target
