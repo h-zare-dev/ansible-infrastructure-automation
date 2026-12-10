@@ -2,12 +2,12 @@
 - name: Validate ping policy
   ansible.builtin.assert:
     that:
-      - ping_action in ['allow', 'block']
+      - ping_control_action in ['allow', 'block']
 
 - name: Configure persistent IPv4 echo response policy
   ansible.posix.sysctl:
     name: net.ipv4.icmp_echo_ignore_all
-    value: "{{ '1' if ping_action == 'block' else '0' }}"
+    value: "{{ '1' if ping_control_action == 'block' else '0' }}"
     sysctl_set: true
     state: present
     reload: false
@@ -20,7 +20,7 @@
 - name: Configure persistent IPv6 echo response policy
   ansible.posix.sysctl:
     name: net.ipv6.icmp.echo_ignore_all
-    value: "{{ '1' if ping_action == 'block' else '0' }}"
+    value: "{{ '1' if ping_control_action == 'block' else '0' }}"
     sysctl_set: true
     state: present
     reload: false

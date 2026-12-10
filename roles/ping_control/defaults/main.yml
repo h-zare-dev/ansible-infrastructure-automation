@@ -1,2 +1,2 @@
 ---
-ping_action: allow
+ping_control_action: "{{ ping_action | default('allow') }}"
