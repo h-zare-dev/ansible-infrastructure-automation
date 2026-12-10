@@ -1,0 +1,81 @@
+---
+- name: Install Iran IP block dependencies
+  ansible.builtin.apt:
+    name:
+      - nftables
+      - python3
+    state: present
+    lock_timeout: 300
+    policy_rc_d: 101
+  when: iran_ip_block_enabled | bool
+
+- name: Create Iran IP block state directory
+  ansible.builtin.file:
+    path: /var/lib/ansible-iran-ip-block
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  when: iran_ip_block_enabled | bool
+
+- name: Install independent Iran IP block files
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: iran-ip-block.py, dest: /usr/local/sbin/ansible-iran-ip-block, mode: '0755'}
+    - {src: iran-ip-block.service, dest: /etc/systemd/system/iran-ip-block.service, mode: '0644'}
+    - {src: iran-ip-block-update.service, dest: /etc/systemd/system/iran-ip-block-update.service, mode: '0644'}
+    - {src: iran-ip-block-update.timer, dest: /etc/systemd/system/iran-ip-block-update.timer, mode: '0644'}
+  when: iran_ip_block_enabled | bool
+
+- name: Reconcile Iran IP block policy
+  when: not ansible_check_mode
+  block:
+    - name: Apply latest validated Iran IP list
+      ansible.builtin.command: /usr/local/sbin/ansible-iran-ip-block
+      register: iran_ip_block_apply
+      changed_when: iran_ip_block_apply.stdout == 'changed'
+      when: iran_ip_block_enabled | bool
+
+    - name: Enable independent Iran IP block boot service and update timer
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        daemon_reload: true
+        enabled: true
+        state: started
+      loop:
+        - iran-ip-block.service
+        - iran-ip-block-update.timer
+      when: iran_ip_block_enabled | bool
+
+    - name: Check whether Iran IP block was installed
+      ansible.builtin.stat:
+        path: /usr/local/sbin/ansible-iran-ip-block
+      register: iran_ip_block_installed
+      when: not (iran_ip_block_enabled | bool)
+
+    - name: Disable installed Iran IP block policy
+      when:
+        - not (iran_ip_block_enabled | bool)
+        - iran_ip_block_installed.stat.exists | default(false)
+      block:
+        - name: Stop and disable independent units
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            enabled: false
+            state: stopped
+          loop:
+            - iran-ip-block-update.timer
+            - iran-ip-block.service
+        - name: Stop any active list update
+          ansible.builtin.systemd_service:
+            name: iran-ip-block-update.service
+            state: stopped
+        - name: Remove only the Iran IP block table
+          ansible.builtin.command: /usr/local/sbin/ansible-iran-ip-block --disable
+          register: iran_ip_block_remove
+          changed_when: iran_ip_block_remove.stdout == 'changed'

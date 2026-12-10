@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh Iran destination IP list
+After=network-online.target iran-ip-block.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ansible-iran-ip-block

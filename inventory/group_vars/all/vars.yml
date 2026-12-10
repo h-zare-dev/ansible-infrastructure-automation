@@ -12,3 +12,7 @@ ansible_become: false
 # Secrets loaded from Ansible Vault
 cf_api_token: "{{ vault_cf_api_token }}"
 common_api_key: "{{ vault_common_api_key }}"
+
+# Host network policies (override in host/group variables as needed)
+ping_action: allow
+iran_ip_block_enabled: true

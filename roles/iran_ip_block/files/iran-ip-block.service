@@ -1,0 +1,12 @@
+[Unit]
+Description=Restore independent Iran destination IP policy
+After=nftables.service netfilter-persistent.service
+Before=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ansible-iran-ip-block --restore
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
