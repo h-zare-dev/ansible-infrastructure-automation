@@ -6,6 +6,53 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-15
+
+Minor release introducing inventory-scoped network policies and faster
+native network optimization.
+
+### Added
+
+- Manage persistent IPv4 and supported IPv6 ICMP echo-response policies
+  through a reusable `ping_control` role in Site, preserving the standalone
+  operation and inventory `ping_action` configuration.
+- Add an independent Iran destination IP blocking role using a dedicated
+  nftables output table, validated IPv4/IPv6 lists, daily refresh and cached
+  boot restoration. Preserve reply traffic and existing forwarding and
+  Abuse Firewall configuration.
+- Support automatic policy reconciliation on Site and explicit per-host
+  opt-outs with `iran_ip_block_enabled: false`.
+
+### Fixed
+
+- Enable Iran IP blocking only on `pasarguard_nodes` and
+  `port_forward_nodes` when the policy is enabled. Stop and disable the
+  managed services and timer and remove the owned table on excluded hosts.
+  Iran-based hosts in either eligible group still need an explicit opt-out.
+
+### Performance
+
+- Batch 17 scalar/TCP sysctl probes into one request and 18 verification
+  reads into one request; perform one final verification in normal runs.
+- Make former ServerTools migration and network-counter delta sampling
+  opt-in, retaining before/after verification for explicit migration.
+- Preserve tuning targets, conntrack utilization warnings and network,
+  Docker and SSH safety checks.
+
+### Validation
+
+- Add offline network policy, group-scope, cleanup and optimization execution
+  contracts to normal CI and Full Release Qualification.
+- Main promotion of PR #111 passed all six CI jobs, including Full Release
+  Qualification and Secret Scan.
+- Operator Site validation on main: 16 reachable hosts completed without
+  failed tasks; both Iran hosts and Fair-Bots had the old block removed and
+  remained excluded on a repeat run. One host refused SSH.
+- Operator optimization validation on development: 15 of 17 hosts completed
+  with no changes; one Docker container-set guard failed on Fair-Bots
+  (operator reported no service issue), and one host refused SSH. No
+  measured wall-clock speedup or post-reboot GRE validation is claimed.
+
 ## [1.2.2] - 2026-12-05
 
 Patch release fixing conntrack exhaustion on low-memory network forwarders.
