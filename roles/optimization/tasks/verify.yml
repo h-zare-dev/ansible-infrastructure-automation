@@ -1,23 +1,6 @@
 ---
-- name: Read and validate critical live sysctl values
-  ansible.builtin.command:
-    argv:
-      - sysctl
-      - -n
-      - "{{ item.key }}"
-  loop: "{{ optimization_verify_sysctls | dict2items }}"
-  register: optimization_verify_results
-  changed_when: false
-  check_mode: false
-  failed_when: >-
-    optimization_verify_results.rc != 0 or
-    (
-      not ansible_check_mode and
-      (optimization_verify_results.stdout | trim) != (item.value | string)
-    )
-  loop_control:
-    label: "{{ item.key }} (expected={{ item.value }})"
-  vars:
+- name: Build expected critical sysctl values
+  ansible.builtin.set_fact:
     optimization_verify_sysctls:
       net.core.default_qdisc: "{{ optimization_default_qdisc }}"
       net.ipv4.tcp_congestion_control: "{{ optimization_congestion_control }}"
@@ -37,6 +20,27 @@
       fs.file-max: "{{ optimization_file_max }}"
       fs.nr_open: "{{ optimization_nr_open }}"
       vm.max_map_count: "{{ optimization_max_map_count }}"
+
+
+- name: Read critical live sysctl values together
+  ansible.builtin.command:
+    argv: "{{ ['sysctl', '-n'] + (optimization_verify_sysctls.keys() | list) }}"
+  register: optimization_verify_results
+  changed_when: false
+  check_mode: false
+
+- name: Validate complete critical live sysctl values
+  ansible.builtin.assert:
+    that:
+      - optimization_verify_results.stdout_lines | length == optimization_verify_sysctls | length
+      - >-
+        ansible_check_mode or
+        (optimization_verify_results.stdout_lines | map('trim') | list) ==
+        (optimization_verify_sysctls.values() | map('string') | list)
+    fail_msg: >-
+      Critical sysctl verification failed.
+      Expected={{ optimization_verify_sysctls }};
+      actual={{ dict(optimization_verify_sysctls.keys() | zip(optimization_verify_results.stdout_lines)) }}.
 
 - name: Read and verify live conntrack hash buckets
   ansible.builtin.command:

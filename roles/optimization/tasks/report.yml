@@ -48,6 +48,7 @@
   changed_when: false
   failed_when: false
   check_mode: false
+  when: optimization_report_network_counters | bool
 
 - name: Calculate network counter deltas
   ansible.builtin.set_fact:
@@ -69,6 +70,7 @@
         ]
       }}
   when:
+    - optimization_report_network_counters | bool
     - optimization_network_counters_before.rc == 0
     - optimization_network_counters_after.rc == 0
     - optimization_network_counters_before.stdout.split() | length == 4
@@ -83,5 +85,7 @@
       - "conntrack_buckets_live={{ optimization_conntrack_buckets_after.stdout | trim }} target={{ optimization_conntrack_buckets }} writable={{ optimization_conntrack_buckets_writable | bool }}"
       - "somaxconn={{ optimization_somaxconn }} backlog={{ optimization_netdev_backlog }} nofile={{ optimization_nofile_limit if optimization_manage_limits else 'unmanaged' }}"
       - "reserved_ports={{ optimization_reserved_ports_value | default('none') }}"
-      - "counter_delta(retrans,total_tcp_segments,iface_drops)={{ optimization_network_counter_delta | default('n/a') }}"
+      - >-
+        counter_delta(retrans,total_tcp_segments,iface_drops)={{
+        optimization_network_counter_delta | default('n/a') if optimization_report_network_counters | bool else 'disabled' }}
       - "live_qdisc_changed={{ optimization_live_qdisc_replace | bool }} DNS/MTU/firewall/Docker restart=untouched"

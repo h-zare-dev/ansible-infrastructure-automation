@@ -571,11 +571,20 @@ ansible-playbook playbooks/operations/optimize.yml \
   -e optimize_hosts=Test-DE
 ```
 
-The repository now owns the complete `optimization` role; it no longer downloads or executes ServerTools. The role selects RAM-aware S/M/L/XL capacity tiers, preserves already-higher kernel capacity values, can incorporate `optimization_expected_users`, configures supported BBR/qdisc settings, manages file-descriptor and optional CPU/NIC tuning, caps journald, enables NTP when available, and safely retires conflicting files from the former ServerTools integration.
+The repository now owns the complete `optimization` role; it no longer downloads or executes ServerTools. The role selects RAM-aware S/M/L/XL capacity tiers, preserves already-higher kernel capacity values, can incorporate `optimization_expected_users`, configures supported BBR/qdisc settings, manages file-descriptor and optional CPU/NIC tuning, caps journald, enables NTP when available, and optionally retires conflicting files from the former ServerTools integration. Normal runs use batched sysctl probes and one final safety verification; legacy migration and network-counter deltas are opt-in via `optimization_migrate_servertools=true` and `optimization_report_network_counters=true`.
 
 Before and after tuning it verifies critical live sysctls and checks that the default route, interface IPv4 address set, resolver file, live qdisc (unless explicitly opted in), and running Docker container set were not unexpectedly changed. Normal repeat runs are designed to be idempotent; check mode uses read-only probes and predicts supported kernel modules without loading them.
 
 See [`docs/native-vpn-optimization.md`](docs/native-vpn-optimization.md) for the exact scope, safety boundaries, capacity tiers, check-mode behavior, and validation workflow.
+
+## Iran IP blocking
+
+`site.yml` enables Iran destination IP blocking only on members of
+`pasarguard_nodes` or `port_forward_nodes` when `iran_ip_block_enabled` is true.
+Hosts outside both groups automatically disable any previously installed
+Iran IP block table and update timer. Set `iran_ip_block_enabled: false`
+in host-specific inventory variables to exempt a host in either group,
+including an Iran-based server or GRE endpoint. Ping Control is independent.
 
 ## ICMP / Ping Control
 
@@ -1024,7 +1033,7 @@ Production connectivity, deployment, application behavior, and reboot/network ve
 
 Repeated runs should normally report `ok` for already-correct SSH security, Cloudflare DNS records, hostname, resolver settings, baseline packages, controller SSH shortcuts, and monitoring target generation. Ubuntu SSH-user detection is safe in Ansible check mode. GitHub Actions enforces Molecule idempotency for `base_packages` and `security_updates`, and Full Release Qualification expands idempotency coverage across the release-system scenario on disposable Ubuntu 24.04 and 26.04 containers.
 
-The native `optimization` operation is also designed for idempotent normal runs and supports `--check --diff`. A first migration run can legitimately report changes while it installs repository-owned tuning files and retires old ServerTools artifacts; once converged, repeated normal runs should report no changes unless the host state or desired variables changed. Local linting and syntax checks validate repository structure; the operator must still verify actual access, DNS, monitoring, networking, and reboot behavior in the production environment.
+The native `optimization` operation is also designed for idempotent normal runs and supports `--check --diff`. An explicit migration run can legitimately report changes while it installs repository-owned tuning files and retires old ServerTools artifacts; once converged, repeated normal runs should report no changes unless the host state or desired variables changed. Local linting and syntax checks validate repository structure; the operator must still verify actual access, DNS, monitoring, networking, and reboot behavior in the production environment.
 
 ---
 
