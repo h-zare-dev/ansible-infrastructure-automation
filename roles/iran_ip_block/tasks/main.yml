@@ -7,7 +7,7 @@
     state: present
     lock_timeout: 300
     policy_rc_d: 101
-  when: iran_ip_block_enabled | bool
+  when: (iran_ip_block_enabled | bool) and (('pasarguard_nodes' in group_names) or ('port_forward_nodes' in group_names))
 
 - name: Create Iran IP block state directory
   ansible.builtin.file:
@@ -16,7 +16,7 @@
     owner: root
     group: root
     mode: '0700'
-  when: iran_ip_block_enabled | bool
+  when: (iran_ip_block_enabled | bool) and (('pasarguard_nodes' in group_names) or ('port_forward_nodes' in group_names))
 
 - name: Install independent Iran IP block files
   ansible.builtin.copy:
@@ -30,7 +30,7 @@
     - {src: iran-ip-block.service, dest: /etc/systemd/system/iran-ip-block.service, mode: '0644'}
     - {src: iran-ip-block-update.service, dest: /etc/systemd/system/iran-ip-block-update.service, mode: '0644'}
     - {src: iran-ip-block-update.timer, dest: /etc/systemd/system/iran-ip-block-update.timer, mode: '0644'}
-  when: iran_ip_block_enabled | bool
+  when: (iran_ip_block_enabled | bool) and (('pasarguard_nodes' in group_names) or ('port_forward_nodes' in group_names))
 
 - name: Reconcile Iran IP block policy
   when: not ansible_check_mode
@@ -39,7 +39,7 @@
       ansible.builtin.command: /usr/local/sbin/ansible-iran-ip-block
       register: iran_ip_block_apply
       changed_when: iran_ip_block_apply.stdout == 'changed'
-      when: iran_ip_block_enabled | bool
+      when: (iran_ip_block_enabled | bool) and (('pasarguard_nodes' in group_names) or ('port_forward_nodes' in group_names))
 
     - name: Enable independent Iran IP block boot service and update timer
       ansible.builtin.systemd_service:
@@ -50,17 +50,17 @@
       loop:
         - iran-ip-block.service
         - iran-ip-block-update.timer
-      when: iran_ip_block_enabled | bool
+      when: (iran_ip_block_enabled | bool) and (('pasarguard_nodes' in group_names) or ('port_forward_nodes' in group_names))
 
     - name: Check whether Iran IP block was installed
       ansible.builtin.stat:
         path: /usr/local/sbin/ansible-iran-ip-block
       register: iran_ip_block_installed
-      when: not (iran_ip_block_enabled | bool)
+      when: not ((iran_ip_block_enabled | bool) and (('pasarguard_nodes' in group_names) or ('port_forward_nodes' in group_names)))
 
     - name: Disable installed Iran IP block policy
       when:
-        - not (iran_ip_block_enabled | bool)
+        - not ((iran_ip_block_enabled | bool) and (('pasarguard_nodes' in group_names) or ('port_forward_nodes' in group_names)))
         - iran_ip_block_installed.stat.exists | default(false)
       block:
         - name: Stop and disable independent units

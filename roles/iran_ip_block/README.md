@@ -1,8 +1,11 @@
 # Iran IP block
 
-Runs in playbooks/site.yml on all managed hosts by default. Set
-`iran_ip_block_enabled: false` in host/group vars to remove the owned table
-and disable its units. Uses Abuse Defender country lists, then IPverse and
+Reconciles all managed hosts in playbooks/site.yml. Blocking is enabled only
+for members of `pasarguard_nodes` or `port_forward_nodes` when
+`iran_ip_block_enabled` is true. Other hosts automatically disable any
+previously installed policy and timer. Set `iran_ip_block_enabled: false`
+in host/group vars to opt out even within either group (for example an
+Iran-based server or GRE endpoint). Uses Abuse Defender country lists, then IPverse and
 IPdeny as fallback pairs. Refreshes daily and restores a validated local
 cache at boot. Never modifies the abuse or port forward manager tables.
 Only host OUTPUT is filtered; reply-direction connections are exempt.
