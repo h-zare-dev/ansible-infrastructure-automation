@@ -33,6 +33,17 @@ ansible-playbook playbooks/operations/optimize.yml \
 play's host pattern. Use `optimize_hosts` when the target is not a member of
 `common`.
 
+Normal runs batch the scalar/TCP sysctl probes and critical verification,
+perform a single final safety verification, and skip legacy migration and
+network-counter delta sampling. The conntrack utilization warning remains.
+To increase controller concurrency for this operation only:
+
+```bash
+ansible-playbook playbooks/operations/optimize.yml -f 10
+```
+
+Use a smaller fork count on a resource-constrained controller.
+
 ## What the role manages
 
 The role owns host-level performance settings only:
@@ -57,7 +68,7 @@ The role owns host-level performance settings only:
 - Adaptive swappiness based on the already-existing swap backend. The role does
   not create or remove swap.
 - Journald disk caps and systemd NTP enablement when available.
-- Safe retirement of conflicting files left by the former ServerTools
+- Explicit opt-in retirement of conflicting files left by the former ServerTools
   integration.
 
 The installed sysctl/module/performance file names still contain the historical
@@ -103,6 +114,8 @@ Important role defaults include:
 ```yaml
 optimization_profile: "network-host"
 optimization_expected_users: 0
+optimization_migrate_servertools: false
+optimization_report_network_counters: false
 optimization_live_qdisc_replace: false
 optimization_manage_limits: true
 optimization_manage_perf: true
@@ -132,7 +145,7 @@ resolver, live qdisc (unless live replacement was explicitly enabled), or the
 set of running Docker containers.
 
 The final report also shows profile/tier, selected congestion control and qdisc,
-buffer and conntrack values, reserved ports, network-counter deltas, and an
+buffer and conntrack values, reserved ports, optional network-counter deltas, and an
 explicit reminder that DNS, MTU, firewall policy, and Docker restarts were not
 managed.
 
@@ -175,6 +188,16 @@ DNS and firewall policy); others are intentionally excluded because they are
 higher-risk or workload-specific.
 
 ## ServerTools migration
+
+Migration is disabled by default. For a known legacy host, explicitly enable it:
+
+```bash
+ansible-playbook playbooks/operations/optimize.yml \\
+  --limit LEGACY_HOST -e optimization_migrate_servertools=true
+```
+
+Optional before/after network counters can be enabled with
+`-e optimization_report_network_counters=true`. These are point-in-time samples.
 
 The role verifies the new tuning before it removes known conflicting
 ServerTools-managed files. It then flushes the relevant handlers and verifies

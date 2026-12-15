@@ -27,12 +27,15 @@
 
 - name: Verify tuning before retiring legacy ServerTools files
   ansible.builtin.include_tasks: verify.yml
+  when: optimization_migrate_servertools | bool
 
 - name: Retire conflicting ServerTools-managed files
   ansible.builtin.include_tasks: migrate_servertools.yml
+  when: optimization_migrate_servertools | bool
 
 - name: Flush migration handlers
   ansible.builtin.meta: flush_handlers
+  when: optimization_migrate_servertools | bool
 
 - name: Verify final optimization state
   ansible.builtin.include_tasks: verify.yml
