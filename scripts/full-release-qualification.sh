@@ -20,6 +20,7 @@ echo
 echo "==> Operational failure and security contracts"
 python3 -m unittest discover -s tests/release -p 'test_operational_hardening.py' -v
 python3 -m unittest discover -s tests/release -p 'test_network_policies.py' -v
+python3 -m unittest discover -s tests/release -p 'test_optimization_execution.py' -v
 
 echo
 echo "==> Automatic Bootstrap marker and discovery contracts"

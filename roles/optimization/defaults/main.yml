@@ -1,6 +1,8 @@
 ---
 optimization_profile: "network-host"
 optimization_expected_users: 0
+optimization_migrate_servertools: false
+optimization_report_network_counters: false
 
 optimization_live_qdisc_replace: false
 optimization_manage_limits: true
