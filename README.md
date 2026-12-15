@@ -577,6 +577,15 @@ Before and after tuning it verifies critical live sysctls and checks that the de
 
 See [`docs/native-vpn-optimization.md`](docs/native-vpn-optimization.md) for the exact scope, safety boundaries, capacity tiers, check-mode behavior, and validation workflow.
 
+## Iran IP blocking
+
+`site.yml` enables Iran destination IP blocking only on members of
+`pasarguard_nodes` or `port_forward_nodes` when `iran_ip_block_enabled` is true.
+Hosts outside both groups automatically disable any previously installed
+Iran IP block table and update timer. Set `iran_ip_block_enabled: false`
+in host-specific inventory variables to exempt a host in either group,
+including an Iran-based server or GRE endpoint. Ping Control is independent.
+
 ## ICMP / Ping Control
 
 `playbooks/operations/ping-control.yml` manages **IPv4 ICMP Echo Request (Ping) replies** on inventory hosts. This operation is independent of `site.yml` and does not disable SSH or all ICMP traffic.

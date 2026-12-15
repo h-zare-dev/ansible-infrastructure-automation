@@ -99,7 +99,10 @@ Rules:
   reintroduce bulk marker writing. Never infer successful Bootstrap from a
   missing Marker or from a hardening file alone.
 - `site.yml` is the main desired-state workflow.
-  - The all-host play includes SSH/controller config, Cloudflare DNS, hostname, resolver, base packages, Speedtest CLI, FloatIP manager, monitoring, ping control and independent Iran IP blocking.
+  - The all-host play includes SSH/controller config, Cloudflare DNS, hostname, resolver, base packages, Speedtest CLI, FloatIP manager, monitoring, ping control and independent Iran IP policy reconciliation.
+  - Iran IP blocking is active only on `pasarguard_nodes` or
+    `port_forward_nodes` with `iran_ip_block_enabled` true. Other hosts
+    remove the previously managed table and stop/disable its units.
   - PasarGuard-specific roles remain scoped to `pasarguard_nodes`.
   - The native `port_forward_manager` role is limited to `port_forward_nodes`; it installs the tool and units without activating or modifying live forwarding or legacy state.
 - `floatip_manager` installs only on hosts detected as Hetzner and must not change floating addresses merely by being installed.
@@ -225,7 +228,10 @@ Rules:
   reintroduce bulk marker writing. Never infer successful Bootstrap from a
   missing Marker or from a hardening file alone.
 - `site.yml` is the main desired-state workflow.
-  - The all-host play includes SSH/controller config, Cloudflare DNS, hostname, resolver, base packages, Speedtest CLI, FloatIP manager, monitoring, ping control and independent Iran IP blocking.
+  - The all-host play includes SSH/controller config, Cloudflare DNS, hostname, resolver, base packages, Speedtest CLI, FloatIP manager, monitoring, ping control and independent Iran IP policy reconciliation.
+  - Iran IP blocking is active only on `pasarguard_nodes` or
+    `port_forward_nodes` with `iran_ip_block_enabled` true. Other hosts
+    remove the previously managed table and stop/disable its units.
   - PasarGuard-specific roles remain scoped to `pasarguard_nodes`.
   - The native `port_forward_manager` role is limited to `port_forward_nodes`; it installs the tool and units without activating or modifying live forwarding or legacy state.
 - `floatip_manager` installs only on hosts detected as Hetzner and must not change floating addresses merely by being installed.

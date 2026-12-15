@@ -15,4 +15,6 @@ common_api_key: "{{ vault_common_api_key }}"
 
 # Host network policies (override in host/group variables as needed)
 ping_action: allow
+# Iran IP blocking applies only to pasarguard_nodes or port_forward_nodes.
+# Set false in host_vars to exempt a specific host, including tunnel endpoints.
 iran_ip_block_enabled: true

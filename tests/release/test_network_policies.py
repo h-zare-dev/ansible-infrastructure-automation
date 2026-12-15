@@ -63,6 +63,34 @@ class NetworkPolicies(unittest.TestCase):
                 MODULE.main()
                 apply.assert_called_once_with(data, data, True)
 
+    def test_group_scope_and_cleanup(self):
+        from jinja2 import Environment, StrictUndefined
+
+        tasks = yaml.safe_load((ROLE / "tasks/main.yml").read_text())
+        env = Environment(undefined=StrictUndefined)
+        env.filters["bool"] = bool
+        enable = env.compile_expression(tasks[0]["when"])
+        reconcile = tasks[-1]["block"]
+        disable = env.compile_expression(reconcile[-1]["when"][0])
+        probe = env.compile_expression(reconcile[-2]["when"])
+        for groups in ([], ["common"], ["pasarguard_nodes"],
+                       ["port_forward_nodes"],
+                       ["pasarguard_nodes", "port_forward_nodes"]):
+            for flag in (True, False):
+                context = dict(group_names=groups, iran_ip_block_enabled=flag)
+                expected = flag and bool(
+                    set(groups) & {"pasarguard_nodes", "port_forward_nodes"})
+                self.assertEqual(enable(**context), expected)
+                self.assertEqual(disable(**context), not expected)
+                self.assertEqual(probe(**context), not expected)
+                for task in tasks[:3] + reconcile[:2]:
+                    self.assertEqual(env.compile_expression(task["when"])(**context),
+                                     expected)
+        cleanup = reconcile[-1]["block"]
+        self.assertIn("iran-ip-block-update.timer", cleanup[0]["loop"])
+        self.assertFalse(cleanup[0]["ansible.builtin.systemd_service"]["enabled"])
+        self.assertTrue(cleanup[-1]["ansible.builtin.command"].endswith("--disable"))
+
     def test_ping_policy_contract(self):
         role = ROOT / "roles/ping_control"
         tasks = yaml.safe_load((role / "tasks/main.yml").read_text())
