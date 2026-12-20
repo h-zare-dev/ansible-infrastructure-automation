@@ -1,5 +1,7 @@
 # Ansible Infrastructure Automation
 
+[Controller roadmap](docs/controller-roadmap.md) · [Optional Prometheus discovery contract](docs/discovery-v1.md) — proposed designs.
+
 Production-oriented Ansible project for provisioning, securing, monitoring, and operating a multi-node Linux infrastructure.
 
 This repository uses focused Ansible roles for SSH access, DNS and baseline Linux setup, pinned operational tooling, Docker, Prometheus monitoring, PasarGuard nodes, watchdog automation, firewall controls, Port Forward Manager installation, native network tuning, and controlled maintenance.
