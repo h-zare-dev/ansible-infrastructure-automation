@@ -43,7 +43,8 @@ vm.swappiness = {{ optimization_swappiness }}
 
 {% if (optimization_expected_users | int) > 0 %}
 # Bound TCP memory only when an explicit user-capacity model was requested.
-net.ipv4.tcp_mem = {{ (ansible_facts["memtotal_mb"] | int) * 256 * 10 // 100 }} {{ (ansible_facts["memtotal_mb"] | int) * 256 * 13 // 100 }} {{ (ansible_facts["memtotal_mb"] | int) * 256 * 16 // 100 }}
+{% set ram_pages = (ansible_facts["memtotal_mb"] | int) * 1048576 // (optimization_legacy_page_size.stdout | int) %}
+net.ipv4.tcp_mem = {{ ram_pages * 10 // 100 }} {{ ram_pages * 13 // 100 }} {{ ram_pages * 16 // 100 }}
 {% endif %}
 
 # VPN routing, conntrack and path hardening

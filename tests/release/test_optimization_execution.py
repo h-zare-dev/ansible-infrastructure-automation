@@ -21,7 +21,7 @@ class OptimizationExecution(unittest.TestCase):
         defaults = load("defaults/main.yml")
         self.assertFalse(defaults["optimization_migrate_servertools"])
         self.assertFalse(defaults["optimization_report_network_counters"])
-        tasks = load("tasks/main.yml")
+        tasks = load("tasks/legacy.yml")
         env = Environment()
         env.filters["bool"] = bool
         for enabled, expected in ((False, ["verify.yml"]),

@@ -8,6 +8,13 @@ The filename of this document is retained for repository history, but the
 current role is deliberately generic: its default profile is `network-host`
 and its default play target is the `common` inventory group.
 
+## Adaptive execution (opt-in)
+
+The default described below remains the legacy workflow. The same role now
+supports `optimization_mode=report|apply|rollback` for staged adaptive socket
+and conntrack capacity. See the [adaptive optimization guide](adaptive-optimization.md)
+for variable precedence, canary steps, rollback and deliberate phase-1 scope.
+
 ## Execution model
 
 Normal run:

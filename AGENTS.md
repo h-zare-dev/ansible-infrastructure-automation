@@ -344,3 +344,13 @@ The CI workflow installs its own pinned validation toolchain, uses only sanitize
 - State validation commands or checks performed.
 - Identify remaining operator-only verification.
 - Never claim production behavior was verified unless the operator actually tested it.
+
+## Adaptive optimization
+
+- Keep adaptive optimization within the existing role and sysctl profile.
+- Legacy remains the default; report and check mode must not load modules,
+  write sysctls, touch services, or create persistent files.
+- Adaptive apply is operator-only and must preserve active qdisc and network
+  identity, never shrink conntrack on apply, and retain private rollback data.
+- Do not run legacy Optimize concurrently with adaptive or switch a migrated
+  host back to legacy without explicit review. See docs/adaptive-optimization.md.
