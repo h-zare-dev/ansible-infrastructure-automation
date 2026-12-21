@@ -6,6 +6,18 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in adaptive Optimize report/apply/rollback modes with hardware and
+  workload-aware TCP/socket and conntrack sizing, conservative conflict
+  detection, targeted verification and private last-transaction rollback.
+  Existing inventories retain legacy defaults; live qdisc and CPU steering
+  changes are excluded from this phase.
+
+### Fixed
+
+- Use the actual host page size in explicit legacy TCP memory sizing.
+
 ## [1.3.0] - 2026-12-15
 
 Minor release introducing inventory-scoped network policies and faster

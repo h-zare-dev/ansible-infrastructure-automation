@@ -1,0 +1,30 @@
+---
+- name: Exercise adaptive optimization report against disposable CI runner
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  vars:
+    optimization_mode: report
+    optimization_workload_profile: pasarguard_pia
+    optimization_sysctl_file: /etc/sysctl.d/99-ansible-adaptive-ci-preview.conf
+    optimization_expected_connections: 25000
+  roles:
+    - optimization
+  post_tasks:
+    - name: Assert adaptive report was read only and returned a structured plan
+      ansible.builtin.assert:
+        that:
+          - not optimization_adaptive_result.changed
+          - optimization_adaptive_result.summary.profile == 'pasarguard_pia'
+          - optimization_adaptive_result.summary.hardware.page_size_bytes | int > 0
+          - optimization_adaptive_result.summary.proposed is mapping
+
+    - name: Check that the preview profile was not created
+      ansible.builtin.stat:
+        path: "{{ optimization_sysctl_file }}"
+      register: optimization_ci_preview
+
+    - name: Assert preview did not create a persistent sysctl file
+      ansible.builtin.assert:
+        that:
+          - not optimization_ci_preview.stat.exists

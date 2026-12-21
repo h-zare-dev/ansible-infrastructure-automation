@@ -1,0 +1,51 @@
+---
+- name: Validate adaptive optimization inputs and rollout boundaries
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['system'] == 'Linux'
+      - not optimization_migrate_servertools | bool
+      - not optimization_live_qdisc_replace | bool
+      - optimization_qdisc_mode in ['preserve', 'persist_only']
+    fail_msg: >-
+      Adaptive mode does not perform legacy migration or live qdisc changes.
+      Choose a separate approved maintenance operation for either.
+
+- name: Plan or reconcile adaptive host network memory
+  optimization_adaptive:
+    mode: "{{ optimization_mode }}"
+    profile: "{{ optimization_workload_profile }}"
+    legacy_profile: "{{ optimization_profile }}"
+    groups: "{{ group_names }}"
+    hardware:
+      ram_mib: "{{ ansible_facts['memtotal_mb'] | default(0) }}"
+      logical_cpus: "{{ ansible_facts['processor_vcpus'] | default(0) }}"
+      physical_cores: >-
+        {{ (ansible_facts['processor_cores'] | default(0) | int) *
+           (ansible_facts['processor_count'] | default(0) | int) }}
+      architecture: "{{ ansible_facts['architecture'] | default('unknown') }}"
+      virtualization: "{{ ansible_facts['virtualization_type'] | default('unknown') }}"
+      kernel: "{{ ansible_facts['kernel'] | default('unknown') }}"
+      uplink: "{{ ansible_facts['default_ipv4']['interface'] | default('') }}"
+    hints:
+      bandwidth_mbps: "{{ optimization_expected_bandwidth_mbps }}"
+      rtt_ms: "{{ optimization_expected_rtt_ms }}"
+      connections: "{{ optimization_expected_connections }}"
+      tracked_connections: "{{ optimization_expected_tracked_connections }}"
+      expected_users: "{{ optimization_expected_users }}"
+      application_reserve_mib: "{{ optimization_application_reserve_mib }}"
+      tcp_max_mib: "{{ optimization_tcp_max_mib }}"
+    tcp_memory_policy: "{{ optimization_tcp_memory_policy }}"
+    qdisc_mode: "{{ optimization_qdisc_mode }}"
+    sysctl_file: "{{ optimization_sysctl_file }}"
+  register: optimization_adaptive_result
+
+- name: Show adaptive optimization summary
+  ansible.builtin.debug:
+    var: optimization_adaptive_result.summary
+
+- name: Confirm Ansible can still reach the host after adaptive tuning
+  ansible.builtin.wait_for_connection:
+    timeout: 15
+  when:
+    - not ansible_check_mode
+    - optimization_adaptive_result.changed

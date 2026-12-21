@@ -577,6 +577,13 @@ The repository now owns the complete `optimization` role; it no longer downloads
 
 Before and after tuning it verifies critical live sysctls and checks that the default route, interface IPv4 address set, resolver file, live qdisc (unless explicitly opted in), and running Docker container set were not unexpectedly changed. Normal repeat runs are designed to be idempotent; check mode uses read-only probes and predicts supported kernel modules without loading them.
 
+For opt-in workload/hardware-aware socket and conntrack tuning, use
+`optimization_mode=report` first, then explicitly select `apply` for a reviewed
+canary. Adaptive mode preserves active qdiscs, application settings and the
+existing role-owned sysctl file, and supports a private rollback snapshot.
+See [adaptive optimization and rollout](docs/adaptive-optimization.md).
+Existing inventories keep the legacy default until opted in.
+
 See [`docs/native-vpn-optimization.md`](docs/native-vpn-optimization.md) for the exact scope, safety boundaries, capacity tiers, check-mode behavior, and validation workflow.
 
 ## Iran IP blocking
