@@ -1,0 +1,671 @@
+#!/usr/bin/env python3
+"""Local interactive inventory, profile and trust management. Never SSH to hosts."""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import copy
+import fcntl
+import getpass
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import shutil
+import sys
+import tempfile
+import uuid
+
+try:
+    import yaml
+except ImportError:
+    yaml = None  # The backup service also imports the stdlib-only lock helpers.
+
+import controller_manager as local
+
+ROOT = Path(__file__).resolve().parents[1]
+NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}')
+GROUP = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,62}')
+LEGACY_GROUP = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}')
+SENSITIVE = re.compile(r'(password|passwd|(?:^|_)pass(?:$|_)|secret|token|api.?key|private.?key|vault_pass)', re.I)
+BECOME = "{{ (vault_host_credentials | default({})).get(server_id, {}).get('become_password', vault_ansible_become_pass | default('')) }}"
+TRUST = {'ansible_host_key_checking': True, 'ansible_ssh_host_key_checking': True,
+         'ansible_ssh_args': '-C -o ControlMaster=no -o ControlPath=none',
+         'ansible_ssh_common_args': '-o StrictHostKeyChecking=yes -o UserKnownHostsFile={{ (inventory_dir + "/.manager/known_hosts") | quote }} -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o CheckHostIP=no'}
+META = {'server_id', 'server_provider', 'server_country', 'server_location', 'server_kind', 'server_environment',
+        'server_pool', 'server_maintenance_group', 'server_hardware', 'deployment_profile', 'performance_profile',
+        'controller_host_key', 'controller_trust_mode', 'controller_key_id', 'controller_login_private_key'}
+AUTO_PREFIX = 'meta_'
+PROVIDERS = {'custom': ['root', 'ubuntu'], 'hetzner': ['root', 'ubuntu'], 'ovh': ['ubuntu', 'root'],
+             'aws': ['ubuntu', 'root'], 'reycloud': ['root', 'ubuntu'], 'idhosting': ['root', 'ubuntu']}
+DEPLOYMENTS = {'custom': [], 'general_linux': ['common'], 'pasarguard_node': ['common', 'pasarguard_nodes'],
+               'port_forward': ['common', 'port_forward_nodes'], 'iran_tunnel': ['common'], 'haproxy': ['common'],
+               'monitoring': ['common']}
+PERFORMANCE = ['custom', 'balanced', 'high_throughput', 'tcp_endpoint', 'forwarding', 'tunnel']
+
+
+def require(condition, message):
+    if not condition:
+        raise local.BackupError(message)
+
+
+def digest(blob):
+    return hashlib.sha256(blob).hexdigest()
+
+
+def endpoint(address, port):
+    require(isinstance(address, str) and address, 'Missing host address.')
+    try:
+        ipaddress.ip_address(address)
+    except ValueError:
+        require(bool(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?', address)), 'Invalid IP or DNS address.')
+    require(type(port) is int and 1 <= port <= 65535, 'Invalid SSH port.')
+    return address if port == 22 else f'[{address}]:{port}'
+
+
+def private_read(path):
+    local.require_regular(path)
+    require(path.stat().st_uid == os.geteuid() and not path.stat().st_mode & 0o077, 'Private file permissions must be 0600.')
+    return path.read_bytes()
+
+
+@contextmanager
+def inventory_lock(directory, shared=False):
+    state = Path(directory) / '.manager'
+    local.ensure_private_dir(state)
+    fd = os.open(state / 'lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def parse_inventory(path):
+    """Use Ansible's own static parser. No vars plugins, no executable inventory."""
+    from ansible.parsing.dataloader import DataLoader
+    from ansible.inventory.manager import InventoryManager
+    from ansible import constants as C
+    C.INVENTORY_ENABLED = ['ini', 'yaml']
+    inv = InventoryManager(loader=DataLoader(), sources=[str(path)])
+    require(inv._inventory.processed_sources, 'Ansible did not parse the inventory.')
+    hosts = {name: {k: v for k, v in host.vars.items() if k not in ('inventory_file', 'inventory_dir')}
+             for name, host in inv.hosts.items()}
+    groups = {name: {'hosts': sorted(h.name for h in group.hosts), 'children': sorted(g.name for g in group.child_groups),
+                     'vars': dict(group.vars)} for name, group in inv.groups.items() if name not in ('all', 'ungrouped')}
+    # Ansible 2.19+ attaches source tags to string/scalar subclasses. Strip
+    # Python-specific tags without rendering any templates. Reject unsupported values.
+    return json.loads(json.dumps({'hosts': hosts, 'groups': groups, 'all_vars': dict(inv.groups['all'].vars),
+            'ungrouped_vars': dict(inv.groups['ungrouped'].vars)}))
+
+
+def validate(data):
+    names = data['hosts']
+    require(len({x.lower() for x in names}) == len(names), 'Duplicate case-insensitive server names.')
+    ids, addresses = set(), set()
+    for name, variables in names.items():
+        require(NAME.fullmatch(name) and name not in ('localhost', 'all', 'ungrouped'), 'Invalid or reserved server name.')
+        for key in variables:
+            if key not in ('ansible_ssh_private_key_file', 'controller_login_private_key') and SENSITIVE.search(key):
+                value = variables[key]
+                require((key == 'ansible_become_password' and value == BECOME) or (isinstance(value, str) and re.fullmatch(r'\{\{\s*vault_[\w.]+\s*\}\}', value)), 'Move inline credentials to Vault before import.')
+        sid = variables.get('server_id')
+        require(isinstance(sid, str) and re.fullmatch(r'[0-9a-f]{32}', sid) and sid not in ids, 'Invalid or duplicate server ID.')
+        ids.add(sid)
+        # Imported host ranges and unusual connection expressions are deliberately rejected for review.
+        ep = endpoint(variables.get('ansible_host', name), int(variables.get('ansible_port', 22)))
+        require(ep not in addresses, 'Duplicate SSH endpoint; review aliases before migration.')
+        addresses.add(ep)
+        if variables.get('controller_key_id'):
+            require(variables['controller_key_id'] == sid and variables.get('controller_login_private_key') == '{{ inventory_dir }}/.manager/keys/' + sid, 'Managed key reference does not match server ID.')
+    for group, spec in data['groups'].items():
+        require(LEGACY_GROUP.fullmatch(group) and group not in ('all', 'ungrouped') and group not in names, 'Invalid group name or host/group collision.')
+        require(set(spec['hosts']) <= set(names) and set(spec['children']) <= set(data['groups']), 'Dangling inventory membership.')
+        require(group not in spec['children'], 'Group cannot contain itself.')
+    def visit(name, trail):
+        require(name not in trail, 'Cyclic inventory groups.')
+        for child in data['groups'][name]['children']:
+            visit(child, trail | {name})
+    for group in data['groups']:
+        visit(group, set())
+    def check_vars(obj):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                require(isinstance(k, str), 'Non-string variable key.')
+                if SENSITIVE.search(k) and k not in ('ansible_ssh_private_key_file', 'controller_login_private_key'):
+                    require((k == 'ansible_become_password' and v == BECOME) or (isinstance(v, str) and re.fullmatch(r'\{\{\s*vault_[\w.]+\s*\}\}', v)), 'Inline credentials are forbidden.')
+                else:
+                    check_vars(v)
+        elif isinstance(obj, list):
+            for element in obj:
+                check_vars(element)
+    check_vars(data['all_vars']); check_vars(data['ungrouped_vars'])
+    for spec in data['groups'].values():
+        check_vars(spec['vars'])
+    for variables in names.values():
+        check_vars(variables)
+
+
+def yaml_inventory(data):
+    seen = set()
+    def render(name):
+        if name in seen:
+            return {}
+        seen.add(name)
+        group = data['groups'][name]
+        return {'hosts': {host: {} for host in sorted(group['hosts'])},
+                'children': {child: render(child) for child in sorted(group['children'])}, 'vars': group['vars']}
+    children = {child for g in data['groups'].values() for child in g['children']}
+    all_groups = {name: render(name) for name in sorted(set(data['groups']) - children)}
+    if data['ungrouped_vars']:
+        all_groups['ungrouped'] = {'vars': data['ungrouped_vars']}
+    return yaml.safe_dump({'all': {'hosts': data['hosts'], 'children': all_groups, 'vars': data['all_vars']}},
+                          sort_keys=True, allow_unicode=True).encode()
+
+
+def memberships(data, name):
+    return sorted(g for g, spec in data['groups'].items() if name in spec['hosts'])
+
+
+def group(data, name):
+    require((name in data['groups'] or GROUP.fullmatch(name)) and name not in ('all', 'ungrouped'), 'Invalid group name.')
+    return data['groups'].setdefault(name, {'hosts': [], 'children': [], 'vars': {}})
+
+
+def set_groups(data, name, groups):
+    for spec in data['groups'].values():
+        if name in spec['hosts']:
+            spec['hosts'].remove(name)
+    for g in sorted(set(groups)):
+        group(data, g)['hosts'].append(name)
+
+
+def metadata_groups(data):
+    # Only reserved, previously generated metadata groups are regenerated.
+    for key in [g for g in data['groups'] if g.startswith(AUTO_PREFIX)]:
+        require(not data['groups'][key]['vars'] and not data['groups'][key]['children'] and
+                not any(key in g['children'] for g in data['groups'].values()), 'Reserved metadata group has manual configuration.')
+        del data['groups'][key]
+    for name, variables in data['hosts'].items():
+        for key, prefix in [('server_provider', 'provider'), ('server_country', 'country'), ('server_environment', 'env'),
+                            ('deployment_profile', 'deployment'), ('performance_profile', 'performance'), ('server_pool', 'pool'),
+                            ('server_kind', 'kind'), ('server_location', 'location'), ('server_maintenance_group', 'maintenance')]:
+            val = variables.get(key)
+            if val and val != 'custom':
+                slug = re.sub(r'[^a-z0-9_]', '_', val.lower())
+                name_group = f'{AUTO_PREFIX}{prefix}_{slug}'
+                if len(name_group) > 63:
+                    name_group = name_group[:50] + '_' + digest(val.encode())[:10]
+                group(data, name_group)['hosts'].append(name)
+
+
+def parity(original, candidate):
+    """Compare direct data and inherited-group topology; original group vars stay adjacent."""
+    for key in ('all_vars', 'ungrouped_vars', 'groups'):
+        require(original[key] == candidate[key], 'Migration changed group topology or variables.')
+    require(set(original['hosts']) == set(candidate['hosts']), 'Migration changed host names.')
+    for name in original['hosts']:
+        require(original['hosts'][name] == {k: v for k, v in candidate['hosts'][name].items() if k != 'server_id'},
+                'Migration changed host variables.')
+
+
+def effective_inventory(path, vault_file=None):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('ANSIBLE_')}
+    env['ANSIBLE_CONFIG'] = str(ROOT / 'ansible.cfg')
+    argv = ['ansible-inventory', '-i', str(path), '--list']
+    if vault_file and vault_file.is_file():
+        argv.extend(['--vault-password-file', str(vault_file)])
+    result = subprocess.run(argv, env=env, capture_output=True, timeout=60)
+    require(result.returncode == 0, 'Unable to resolve effective inventory; verify Vault and group/host overrides.')
+    return json.loads(result.stdout)
+
+
+def effective_parity(original, candidate):
+    a, b = copy.deepcopy(original), copy.deepcopy(candidate)
+    for result in (a, b):
+        for key, group_data in result.items():
+            if key != '_meta':
+                for field in ('hosts', 'children'):
+                    if field in group_data:
+                        group_data[field].sort()
+        for v in result.get('_meta', {}).get('hostvars', {}).values():
+            v.pop('server_id', None)
+            v.pop('inventory_file', None)
+            v.pop('inventory_dir', None)
+    require(a == b, 'Effective inventory differs after import (groups, variables or precedence).')
+
+
+def verify_pinned_effective(data, effective):
+    hv = effective.get('_meta', {}).get('hostvars', {})
+    require(set(data['hosts']) <= set(hv), 'Effective inventory does not include every managed host.')
+    for name, v in data['hosts'].items():
+        actual = hv[name]
+        if not v.get('controller_host_key'):
+            continue
+        require(all(actual.get(k) == val for k, val in TRUST.items()), 'Inherited SSH settings override the verified trust policy.')
+        require(actual.get('controller_trust_mode') == 'pinned' and actual.get('ansible_connection', 'ssh') in ('ssh','ansible.builtin.ssh'), 'Pinned inventory requires OpenSSH.')
+        require(not actual.get('ansible_ssh_extra_args') and not actual.get('ansible_ssh_executable'), 'Review custom SSH arguments/executable before activating pinned inventory.')
+        require(actual.get('ansible_host', name) == v.get('ansible_host', name) and int(actual.get('ansible_port', 22)) == int(v.get('ansible_port', 22)), 'Inherited address/port differs from verified endpoint.')
+
+
+def fingerprint(key):
+    parts = key.split()
+    require(len(parts) == 2 and parts[0] in ('ssh-ed25519', 'ssh-rsa', 'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521')
+            and re.fullmatch(r'[A-Za-z0-9+/]+={0,2}', parts[1]), 'Enter public host key type and base64 only.')
+    r = subprocess.run(['ssh-keygen', '-lf', '-'], input=key + '\n', capture_output=True, text=True, timeout=5)
+    require(r.returncode == 0 and len(r.stdout.split()) >= 2, 'Invalid public host key.')
+    return r.stdout.split()[1]
+
+
+def pins(data):
+    lines = []
+    for name, v in sorted(data['hosts'].items()):
+        if v.get('controller_host_key'):
+            fingerprint(v['controller_host_key'])
+            lines.append(endpoint(v.get('ansible_host', name), int(v.get('ansible_port', 22))) + ' ' + v['controller_host_key'])
+    return ('\n'.join(lines) + '\n').encode()
+
+
+def staged_parse(directory, blob, *, original=None, check_pins=False, vault_file=None):
+    with tempfile.NamedTemporaryFile(dir=directory, suffix='.yml', delete=False) as handle:
+        path = Path(handle.name)
+        handle.write(blob)
+    try:
+        parsed = parse_inventory(path)
+        if original is not None:
+            effective_parity(effective_inventory(original, vault_file), effective_inventory(path, vault_file))
+        if check_pins:
+            verify_pinned_effective(parsed, effective_inventory(path, vault_file))
+        # Also invoke the supported inventory CLI, without vars plugins or secrets.
+        config = directory / '.manager' / 'validate.cfg'
+        local.atomic_bytes(config, b'[defaults]\nvars_plugins_enabled =\n[inventory]\nenable_plugins = yaml, ini\n', 0o600)
+        env = {k: v for k, v in os.environ.items() if not k.startswith('ANSIBLE_')}
+        env['ANSIBLE_CONFIG'] = str(config)
+        result = subprocess.run(['ansible-inventory', '-i', str(path), '--graph'], env=env, capture_output=True, timeout=30)
+        require(result.returncode == 0 and b'@all:' in result.stdout, 'ansible-inventory validation failed.')
+        return parsed
+    finally:
+        path.unlink(missing_ok=True)
+
+
+class Manager:
+    def __init__(self, directory, vault_file=None):
+        self.directory = Path(directory).resolve()
+        self.vault_file = Path(vault_file) if vault_file else Path.home() / '.ansible/vault_pass'
+        self.state = self.directory / '.manager'
+        self.legacy = self.directory / 'hosts.ini'
+        self.managed = self.directory / 'hosts.managed.yml'
+        self.source = self.state / 'source.sha256'
+        self.active = self.state / 'active'
+        self.known = self.state / 'known_hosts'
+        self.credentials = self.directory / 'group_vars/all/host_credentials.yml'
+        self.custom = self.state / 'profiles.yml'
+
+    def profiles(self):
+        if not self.custom.exists():
+            return {'provider': PROVIDERS, 'deployment': DEPLOYMENTS, 'performance': PERFORMANCE}
+        extra = yaml.safe_load(private_read(self.custom))
+        require(isinstance(extra, dict) and set(extra) == {'provider', 'deployment', 'performance'}, 'Invalid custom profiles.')
+        require(isinstance(extra['provider'], dict) and isinstance(extra['deployment'], dict) and isinstance(extra['performance'], list), 'Invalid custom profiles.')
+        for name, users in extra['provider'].items():
+            require(GROUP.fullmatch(name) and isinstance(users, list) and all(NAME.fullmatch(u) for u in users), 'Invalid provider profile.')
+        for name, groups in extra['deployment'].items():
+            require(GROUP.fullmatch(name) and isinstance(groups, list) and all(GROUP.fullmatch(g) for g in groups), 'Invalid deployment profile.')
+        require(all(GROUP.fullmatch(p) for p in extra['performance']), 'Invalid performance profile.')
+        return {'provider': {**PROVIDERS, **extra['provider']}, 'deployment': {**DEPLOYMENTS, **extra['deployment']},
+                'performance': sorted(set(PERFORMANCE + extra['performance']))}
+
+    def check_source(self):
+        local.require_regular(self.legacy)
+        require(private_read(self.source).decode().strip() == digest(self.legacy.read_bytes()),
+                'Legacy INI changed after import. Reconcile manually before proceeding.')
+
+    def load(self):
+        self.check_source()
+        private_read(self.managed)
+        data = parse_inventory(self.managed)
+        validate(data)
+        require(private_read(self.known) == pins(data), 'Trust file differs from inventory. Review before continuing.')
+        for v in data['hosts'].values():
+            if v.get('controller_key_id'):
+                private_read(self.state / 'keys' / v['controller_key_id'])
+        return data
+
+    def commit(self, data, revision):
+        require(digest(private_read(self.managed)) == revision, 'Inventory revision changed. Reload and retry.')
+        for v in data['hosts'].values():
+            if str(v.get('server_country', '')).upper() == 'IR' or v.get('deployment_profile') == 'iran_tunnel':
+                v['iran_ip_block_enabled'] = False
+        metadata_groups(data)
+        validate(data)
+        blob = yaml_inventory(data)
+        require(staged_parse(self.directory, blob, check_pins=True, vault_file=self.vault_file) == data, 'Generated inventory did not round-trip.')
+        old_pins = private_read(self.known)
+        local.atomic_bytes(self.known, pins(data), 0o600)
+        try:
+            local.atomic_bytes(self.managed, blob, 0o600)
+        except BaseException:
+            local.atomic_bytes(self.known, old_pins, 0o600)
+            raise
+
+    def import_ini(self):
+        require(not self.managed.exists() and not self.managed.is_symlink() and not self.active.exists(), 'Managed inventory already exists.')
+        local.require_regular(self.legacy)
+        source = self.legacy.read_bytes()
+        data = parse_inventory(self.legacy)
+        original = copy.deepcopy(data)
+        require(not any(g.startswith(AUTO_PREFIX) for g in data['groups']), 'Reserved metadata groups collide with existing inventory.')
+        for variables in data['hosts'].values():
+            require(not (set(variables) & META), 'Existing metadata needs explicit migration review.')
+            variables['server_id'] = uuid.uuid4().hex
+        validate(data)
+        blob = yaml_inventory(data)
+        parity(original, staged_parse(self.directory, blob, original=self.legacy, vault_file=self.vault_file))
+        require(self.legacy.read_bytes() == source, 'Legacy inventory changed during import.')
+        local.atomic_bytes(self.source, (digest(source) + '\n').encode(), 0o600)
+        local.atomic_bytes(self.known, pins(data), 0o600)
+        local.atomic_bytes(self.managed, blob, 0o600)
+        print(f'Imported {len(data["hosts"])} hosts. Legacy inventory remains active.')
+
+    def active_path(self, vault_file=None):
+        if self.active.exists():
+            data = self.load()
+            require(all(v.get('controller_trust_mode') == 'pinned' and all(v.get(k) == val for k, val in TRUST.items())
+                        and v.get('controller_host_key') for v in data['hosts'].values()), 'All active hosts must have verified pins.')
+            verify_pinned_effective(data, effective_inventory(self.managed, vault_file or self.vault_file))
+            return self.managed
+        return self.legacy
+
+    def credential(self, data, name):
+        v = data['hosts'][name]
+        sid = v['server_id']
+        private_read(self.vault_file)
+        values = {}
+        if self.credentials.exists():
+            private_read(self.credentials)
+            proc = subprocess.run(['ansible-vault', 'view', '--vault-password-file', str(self.vault_file), str(self.credentials)], capture_output=True, timeout=30)
+            require(proc.returncode == 0, 'Unable to decrypt per-host credentials.')
+            values = yaml.safe_load(proc.stdout)['vault_host_credentials']
+        password = getpass.getpass('Initial SSH password (blank = key-only): ')
+        sudo = getpass.getpass('Sudo password (blank = no password): ')
+        require(not any('\x00' in x or '\n' in x for x in (password, sudo)), 'Invalid password.')
+        if input('Save encrypted credentials? type YES: ') != 'YES':
+            return
+        values[sid] = {'password': password, 'become_password': sudo}
+        # Encrypt via stdin; plaintext is never written to disk or placed in argv.
+        cli = ['ansible-vault', 'encrypt', '--vault-password-file', str(self.vault_file), '--output', '-', '-']
+        env = {k: val for k, val in os.environ.items() if not k.startswith('ANSIBLE_')}
+        result = subprocess.run(cli, input=yaml.safe_dump({'vault_host_credentials': values}).encode(), capture_output=True, env=env, timeout=30)
+        require(result.returncode == 0 and result.stdout.startswith(b'$ANSIBLE_VAULT;'), 'Vault encryption failed.')
+        local.atomic_bytes(self.credentials, result.stdout, 0o600)
+        print('Encrypted per-server credentials saved.')
+
+    def import_login_key(self, data, name):
+        v = data['hosts'][name]
+        key_file = Path(input('Existing private SSH key path: ').strip()).expanduser()
+        blob = private_read(key_file)
+        # Unattended operation requires a usable key. Never print the derived public key.
+        result = subprocess.run(['ssh-keygen', '-y', '-P', '', '-f', str(key_file)], capture_output=True, timeout=5)
+        require(result.returncode == 0, 'Private key must be valid and usable without a passphrase; otherwise use the controller SSH agent manually.')
+        key_id = v['server_id']
+        dest = self.state / 'keys' / key_id
+        require(not dest.exists() and not dest.is_symlink(), 'Key already imported for this server. Use a replacement server ID or explicit key maintenance.')
+        v['controller_key_id'] = key_id
+        v['controller_login_private_key'] = '{{ inventory_dir }}/.manager/keys/' + key_id
+        v['ansible_ssh_private_key_file'] = v['controller_login_private_key']
+        return dest, blob
+
+    def pin(self, data, name):
+        v = data['hosts'][name]
+        # Fingerprints bind to the endpoint, including inherited connection vars.
+        resolved = effective_inventory(self.managed, self.vault_file).get('_meta', {}).get('hostvars', {}).get(name, {})
+        v.setdefault('ansible_host', resolved.get('ansible_host', name))
+        v.setdefault('ansible_port', int(resolved.get('ansible_port', 22)))
+        key = input('Verified server public host key (type and base64): ').strip()
+        actual = fingerprint(key)
+        print('Calculated fingerprint:', actual)
+        require(input('Fingerprint from independent provider console: ').strip() == actual, 'Fingerprint did not match; unchanged.')
+        for k, val in TRUST.items():
+            require(k not in v or v[k] == val, 'Conflicting SSH options. Review inherited/host overrides first.')
+        v.update(TRUST, controller_host_key=key, controller_trust_mode='pinned', ansible_become_password=BECOME)
+        v.setdefault('ansible_ssh_private_key_file', '~/.ssh/ansible_ssh_key')
+
+    def edit(self, data, name, new=False):
+        v = data['hosts'][name]
+        def ask(key, prompt, default=''):
+            value = input(f'{prompt} [{v.get(key, default)}]: ').strip()
+            if value:
+                v[key] = value
+        old_endpoint = endpoint(v.get('ansible_host', name), int(v.get('ansible_port', 22)))
+        ask('ansible_host', 'IP or DNS', name)
+        ask('ansible_port', 'SSH port', 22)
+        v['ansible_port'] = int(v.get('ansible_port', 22))
+        if endpoint(v.get('ansible_host', name), v['ansible_port']) != old_endpoint:
+            v.pop('controller_host_key', None)
+        profiles = self.profiles()
+        print('Provider choices:', ', '.join(profiles['provider']))
+        ask('server_provider', 'Provider', 'custom')
+        require(v.get('server_provider', 'custom') in profiles['provider'], 'Unknown provider profile.')
+        hints = profiles['provider'][v.get('server_provider', 'custom')]
+        print('Suggested SSH users:', ', '.join(hints))
+        ask('ansible_user', 'SSH login user (blank preserves inheritance)', 'inherit')
+        if v.get('ansible_user'):
+            require(NAME.fullmatch(v['ansible_user']), 'Invalid user.')
+            v['ansible_become'] = v['ansible_user'] != 'root'
+        for key, prompt in [('server_country', 'Country ISO code'), ('server_location', 'Location'), ('server_kind', 'VPS/Dedicated'),
+                            ('server_hardware', 'Hardware description'), ('server_environment', 'Environment'), ('server_pool', 'Pool'),
+                            ('server_maintenance_group', 'Maintenance group')]:
+            ask(key, prompt)
+        country = v.get('server_country', '')
+        require(not country or re.fullmatch(r'[A-Za-z]{2}', country), 'Country must be a two-letter code.')
+        print('Deployment choices:', ', '.join(profiles['deployment']))
+        previous = v.get('deployment_profile', 'custom')
+        ask('deployment_profile', 'Deployment profile', previous)
+        selected = v.get('deployment_profile', 'custom')
+        require(selected in profiles['deployment'], 'Unknown deployment profile.')
+        print('Performance choices:', ', '.join(profiles['performance']))
+        ask('performance_profile', 'Performance profile', 'custom')
+        require(v.get('performance_profile', 'custom') in profiles['performance'], 'Unknown performance profile.')
+        current = [g for g in memberships(data, name) if not g.startswith(AUTO_PREFIX)]
+        suggested = sorted(set(current) | set(profiles['deployment'][selected]))
+        text = input('Functional groups, comma separated [' + ','.join(suggested) + ']: ').strip()
+        set_groups(data, name, [g.strip() for g in text.split(',') if g.strip()] if text else suggested)
+        if country.upper() == 'IR' or selected == 'iran_tunnel':
+            v['iran_ip_block_enabled'] = False
+        if new and 'ansible_host' not in v:
+            v['ansible_host'] = name
+
+    def menu(self):
+        while True:
+            print('\nInventory: 1 List/search | 2 Import INI | 3 Add | 4 Edit/IP/groups | 5 Rename | 6 Remove | 7 Pin key | 8 Credentials | 9 Activate | 10 Classic | 11 Profiles | 12 Bulk add | 13 Multi-group | 14 Import SSH key | 15 Replace server | 0 Exit')
+            try:
+                option = input('Choice: ').strip()
+                if option == '0':
+                    return
+                with inventory_lock(self.directory):
+                    if option == '2':
+                        self.import_ini(); continue
+                    if option == '10':
+                        if input('Switch selection to legacy INI? type CLASSIC: ') == 'CLASSIC':
+                            self.active.unlink(missing_ok=True)
+                        continue
+                    if option == '11':
+                        print(json.dumps(self.profiles(), indent=2))
+                        print('Custom profile file:', self.custom)
+                        kind = input('Create custom provider/deployment/performance (blank = back): ').strip()
+                        if kind:
+                            require(kind in ('provider', 'deployment', 'performance'), 'Unknown profile type.')
+                            name = input('Profile name: ').strip()
+                            require(GROUP.fullmatch(name) and name not in self.profiles()[kind], 'Invalid or duplicate profile name.')
+                            extra = yaml.safe_load(private_read(self.custom)) if self.custom.exists() else {'provider': {}, 'deployment': {}, 'performance': []}
+                            if kind == 'performance':
+                                extra[kind].append(name)
+                            else:
+                                members = [x.strip() for x in input('Comma-separated SSH usernames / functional groups: ').split(',') if x.strip()]
+                                require(all((NAME if kind == 'provider' else GROUP).fullmatch(x) for x in members), 'Invalid profile member.')
+                                extra[kind][name] = members
+                            local.atomic_bytes(self.custom, yaml.safe_dump(extra).encode(), 0o600)
+                        continue
+                    data = self.load()
+                    override_moves = []
+                    new_key = None
+                    revision = digest(private_read(self.managed))
+                    if option == '1':
+                        term = input('Filter by name or metadata (blank = all): ').lower()
+                        for name, v in sorted(data['hosts'].items()):
+                            safe = {k: val for k, val in v.items() if k in META - {'controller_host_key', 'controller_login_private_key'} or k in ('ansible_host', 'ansible_port', 'ansible_user')}
+                            line = f'{name} {json.dumps(safe, ensure_ascii=False)} groups={memberships(data, name)}'
+                            if term in line.lower():
+                                print(line)
+                        continue
+                    if option == '9':
+                        require(all(v.get('controller_host_key') and v.get('controller_trust_mode') == 'pinned' for v in data['hosts'].values()), 'Pin every host before activation.')
+                        require(staged_parse(self.directory, private_read(self.managed), check_pins=True, vault_file=self.vault_file) == data, 'Inventory validation failed.')
+                        if input('Use managed inventory? type ACTIVATE: ') == 'ACTIVATE':
+                            local.atomic_bytes(self.active, b'managed\n', 0o600)
+                            print('Use export ANSIBLE_INVENTORY="$(python3 scripts/inventory_manager.py path)"')
+                        continue
+                    if option == '12':
+                        # Bulk CSV is deliberately limited to non-secret metadata.
+                        import csv
+                        source = Path(input('CSV file (name,ip,port,provider,country,groups): ').strip())
+                        local.require_regular(source)
+                        with source.open(newline='') as stream:
+                            for row in csv.DictReader(stream):
+                                require(set(row) == {'name','ip','port','provider','country','groups'}, 'Unexpected CSV columns.')
+                                n = row['name']; require(n not in data['hosts'], 'Duplicate server name.')
+                                require(row['provider'] in self.profiles()['provider'], 'Unknown provider.')
+                                data['hosts'][n] = {'server_id': uuid.uuid4().hex, 'ansible_host': row['ip'], 'ansible_port': int(row['port'] or 22),
+                                                    'server_provider': row['provider'], 'server_country': row['country']}
+                                set_groups(data, n, [g for g in row['groups'].split(';') if g])
+                                if row['country'].upper() == 'IR':
+                                    data['hosts'][n]['iran_ip_block_enabled'] = False
+                        print('Candidate host count:', len(data['hosts']))
+                    elif option == '13':
+                        names = [n.strip() for n in input('Server names separated by comma: ').split(',')]
+                        require(all(n in data['hosts'] for n in names), 'Unknown server.')
+                        g = input('Add or remove group name: ').strip()
+                        require(not g.startswith(AUTO_PREFIX), 'Metadata groups are generated.')
+                        action = input('add/remove: ').strip()
+                        require(action in ('add', 'remove'), 'Invalid action.')
+                        for n in names:
+                            present = set(memberships(data, n))
+                            present.add(g) if action == 'add' else present.discard(g)
+                            set_groups(data, n, sorted(present))
+                    elif option in ('3','4','5','6','7','8','14','15'):
+                        name = input('Server name: ').strip()
+                        require(NAME.fullmatch(name), 'Invalid server name.')
+                        if option == '3':
+                            require(name not in data['hosts'], 'Server already exists.')
+                            data['hosts'][name] = {'server_id': uuid.uuid4().hex}
+                            self.edit(data, name, new=True)
+                        else:
+                            require(name in data['hosts'], 'Unknown server.')
+                            if option == '4':
+                                self.edit(data, name)
+                            elif option in ('5','6'):
+                                overrides = self.directory / 'host_vars'
+                                require(not overrides.is_symlink(), 'Unsafe host_vars directory.')
+                                sources = [(overrides / (name + suffix), suffix) for suffix in ('', '.yml', '.yaml', '.json')
+                                           if (overrides / (name + suffix)).exists() or (overrides / (name + suffix)).is_symlink()]
+                                require(all(not src.is_symlink() and (src.is_file() or src.is_dir()) for src, _ in sources), 'Unsafe host override.')
+                                groups = memberships(data, name)
+                                v = data['hosts'].pop(name)
+                                set_groups(data, name, [])
+                                if option == '5':
+                                    new = input('New name: ').strip(); require(NAME.fullmatch(new) and new not in data['hosts'], 'Invalid or duplicate name.')
+                                    v.setdefault('ansible_host', name)
+                                    data['hosts'][new] = v
+                                    set_groups(data, new, groups)
+                                    for src, suffix in sources:
+                                        override_moves.append((src, overrides / (new + suffix)))
+                                else:
+                                    for src, suffix in sources:
+                                        override_moves.append((src, self.state / 'retired' / v['server_id'] / ('host_vars' + suffix)))
+                                    print('Only inventory membership removed. Provider server and encrypted recovery credentials are retained.')
+                            elif option == '7':
+                                self.pin(data, name)
+                            elif option == '8':
+                                self.credential(data, name); continue
+                            elif option == '14':
+                                new_key = self.import_login_key(data, name)
+                            elif option == '15':
+                                require(input('Replacement creates a new logical server ID; type REPLACE: ') == 'REPLACE', 'Replacement cancelled.')
+                                v = data['hosts'][name]
+                                v['server_id'] = uuid.uuid4().hex
+                                for key in ('controller_host_key', 'controller_key_id', 'controller_login_private_key', 'ansible_ssh_private_key_file'):
+                                    v.pop(key, None)
+                                self.edit(data, name)
+                    else:
+                        print('Unknown choice'); continue
+                    if self.active.exists():
+                        for n, v in data['hosts'].items():
+                            if not v.get('controller_host_key'):
+                                print('Verified pin required for', n)
+                                self.pin(data, n)
+                    print('Candidate:', len(data['hosts']), 'hosts;', len(data['groups']), 'groups')
+                    for n, v in sorted(data['hosts'].items()):
+                        print(n, v.get('ansible_host', n), memberships(data, n), 'PINNED' if v.get('controller_host_key') else 'UNPINNED')
+                    if input('Commit inventory change? type YES: ') == 'YES':
+                        if self.active.exists():
+                            require(all(v.get('controller_host_key') for v in data['hosts'].values()), 'Deactivate managed selection before adding/readdressing an unpinned host.')
+                        moved = []
+                        try:
+                            for src, dest in override_moves:
+                                require(not dest.exists() and not dest.is_symlink(), 'Host override destination exists.')
+                                local.ensure_private_dir(dest.parent)
+                                src.rename(dest)
+                                moved.append((src, dest))
+                            if new_key:
+                                local.atomic_bytes(new_key[0], new_key[1], 0o600)
+                            self.commit(data, revision)
+                        except BaseException:
+                            if new_key:
+                                new_key[0].unlink(missing_ok=True)
+                            for src, dest in reversed(moved):
+                                dest.rename(src)
+                            raise
+            except (local.BackupError, OSError, ValueError, TypeError, KeyError) as exc:
+                # Avoid printing raw parser/command errors which may include private data.
+                print(str(exc) if isinstance(exc, local.BackupError) else 'Operation failed; check input and private inventory.', file=sys.stderr)
+
+
+def main():
+    # Production installs Ansible in a dedicated venv; system python is also
+    # a supported entry point for the interactive tool.
+    try:
+        import ansible  # noqa: F401
+    except ImportError:
+        program = shutil.which('ansible-inventory')
+        interpreter = Path(program).resolve().parent / 'python' if program else None
+        if interpreter and interpreter.is_file() and Path(sys.executable).absolute() != interpreter.absolute():
+            os.execv(str(interpreter), [str(interpreter), __file__, *sys.argv[1:]])
+        raise SystemExit('Run with the installed Ansible controller virtual environment.')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--inventory-dir', type=Path, default=ROOT / 'inventory')
+    parser.add_argument('--vault-password-file', type=Path, default=None)
+    parser.add_argument('command', choices=['menu', 'path', 'import', 'validate'], nargs='?', default='menu')
+    args = parser.parse_args()
+    m = Manager(args.inventory_dir, args.vault_password_file)
+    try:
+        if args.command == 'menu':
+            m.menu(); return
+        with inventory_lock(m.directory):
+            if args.command == 'path':
+                print(m.active_path())
+            elif args.command == 'import':
+                m.import_ini()
+            else:
+                data = m.load(); require(staged_parse(m.directory, private_read(m.managed), check_pins=True, vault_file=m.vault_file) == data, 'Inventory validation failed.')
+                m.active_path()
+                print('Validated managed YAML inventory; hosts:', len(data['hosts']))
+    except (local.BackupError, OSError, ValueError, TypeError, KeyError, EOFError) as exc:
+        print(str(exc) if isinstance(exc, local.BackupError) else 'Inventory operation failed.', file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()

@@ -34,7 +34,7 @@ def fixture(root):
     paths.repository.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(paths.repository)], check=True)
     (paths.repository / ".gitignore").write_text(
-        "inventory/hosts.ini\ninventory/group_vars/all/vault.yml\nrecovery/\n")
+        (ROOT / ".gitignore").read_text())
     subprocess.run(["git", "-C", str(paths.repository), "add", ".gitignore"], check=True)
     subprocess.run(["git", "-C", str(paths.repository), "-c", "user.name=CI",
                     "-c", "user.email=ci@example.invalid", "commit", "-qm", "fixture"], check=True)
@@ -108,6 +108,34 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(recovered.secret(), minimum)
         for name in old.FILES:
             self.assertEqual(recovered.paths.target(name).read_bytes(), self.paths.target(name).read_bytes())
+
+    @unittest.skipUnless(tools_available(), "real age and Ansible required")
+    def test_managed_format_three_backup_restores_pins_and_inventory(self):
+        import inventory_manager as im
+        create_fresh(self.paths)
+        manager = im.Manager(self.paths.repository / "inventory", self.paths.target("credentials/vault_pass"))
+        manager.import_ini()
+        candidate = manager.load()
+        # The local fixture's generated key is used only as a synthetic host key.
+        public = " ".join(self.paths.target("ssh/ansible_ssh_key.pub").read_text().split()[:2])
+        with mock.patch("builtins.input", side_effect=[public, im.fingerprint(public)]):
+            manager.pin(candidate, "Canary")
+        manager.commit(candidate, im.digest(manager.managed.read_bytes()))
+        old.atomic_bytes(manager.active, b"managed\n", 0o600)
+        with mock.patch.object(flow.Controller, "systemctl", return_value=(1, "disabled")):
+            self.controller.setup({"password": FIXTURE_PASSWORD, "confirm": FIXTURE_PASSWORD,
+                                   "initial_backup": False})
+        archive = self.controller.backup(upload=False)
+        manifest, payload = self.controller.inspect(archive, FIXTURE_PASSWORD)
+        self.assertEqual(manifest["format"], 3)
+        self.assertIn("inventory/.manager/known_hosts", payload)
+        recovered = flow.Controller(fixture(self.root / "managed-restored"))
+        request = {"source": "local", "archive": str(archive), "password": FIXTURE_PASSWORD, "confirm": "RESTORE"}
+        self.assertIn("Restore successful", recovered.verify_or_restore(request, restore=True))
+        restored = im.Manager(recovered.paths.repository / "inventory", recovered.paths.target("credentials/vault_pass"))
+        self.assertEqual(restored.managed.read_bytes(), manager.managed.read_bytes())
+        self.assertEqual(restored.known.read_bytes(), manager.known.read_bytes())
+        self.assertEqual(restored.active_path(), restored.managed)
 
     def test_local_only_setup_and_timer_command(self):
         with mock.patch.object(flow.Controller, "systemctl", return_value=(1, "disabled")):
