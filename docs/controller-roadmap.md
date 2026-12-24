@@ -19,6 +19,8 @@ The published baseline is [v1.3.0](https://github.com/h-zare-dev/ansible-infrast
 
 Classic remains available throughout the 2.x series. Enhanced works without Telegram, and only Ansible connects to managed hosts. The discovery API's `v1` identifies its own contract and is independent of the Ansible release number.
 
+A0–A2 are delivered together in the proposed v1.6.0 release candidate. See the [operator guide and acceptance criteria](infrastructure-foundation.md). The target versions remain historical milestones; v1.4.0 and v1.5.0 are not published as separate tags.
+
 ## Installation contract
 
 | Installation | Required functionality | Must work without |

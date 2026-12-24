@@ -1,5 +1,7 @@
 # Production controller: password-protected backup and disaster recovery
 
+Managed inventory adds optional format-3 archives; see [Infrastructure Foundation recovery](infrastructure-foundation.md#a1--ssh-trust-and-credentials). Existing format-2 archives remain compatible.
+
 The seven public playbooks in **playbooks/backup/** run locally only. The
 production target remains /root/ansible-project on main. Never use these
 commands to modify /opt/sql_backup or managed servers.

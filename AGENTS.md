@@ -354,3 +354,16 @@ The CI workflow installs its own pinned validation toolchain, uses only sanitize
   identity, never shrink conntrack on apply, and retain private rollback data.
 - Do not run legacy Optimize concurrently with adaptive or switch a migrated
   host back to legacy without explicit review. See docs/adaptive-optimization.md.
+
+## Infrastructure Foundation (A0–A2)
+
+- The classic INI path retains the legacy SSH behavior described above. The
+  optional managed inventory is an explicit staged migration. Never bypass
+  pinned SSH verification or replace verified fingerprints automatically.
+- The inventory manager is controller-local. Do not run deployment operations
+  with shadow inventory. Do not write real inventory, pins, keys or credentials
+  during development/CI. Only synthetic tests may exercise inventory migration.
+- Audit is read-only on managed hosts. Optional report writes are private and
+  controller-local. Missing values and failures must remain explicit.
+- Format-3 archives include allowlisted managed inventory state and overrides;
+  maintain format-2 compatibility and validate staged data before restoring.
