@@ -11,7 +11,7 @@
   ansible.posix.authorized_key:
     user: "{{ ssh_security_root_user }}"
     state: present
-    exclusive: true
+    exclusive: "{{ (controller_trust_mode | default('legacy')) != 'pinned' }}"
     key: "{{ lookup('file', ssh_security_public_key_path) }}"
 
 - name: Check whether ubuntu user exists
@@ -35,9 +35,37 @@
   ansible.posix.authorized_key:
     user: "{{ ssh_security_ubuntu_user }}"
     state: present
-    exclusive: true
+    exclusive: "{{ (controller_trust_mode | default('legacy')) != 'pinned' }}"
     key: "{{ lookup('file', ssh_security_public_key_path) }}"
   when: ssh_security_ubuntu_check.rc == 0
+
+# Pinned mode stages keys without deleting emergency access. Verify a fresh
+# SSH session and privilege escalation before modifying sshd configuration.
+- name: Verify pinned SSH access before restricting authentication
+  when:
+    - (controller_trust_mode | default('legacy')) == 'pinned'
+    - not ansible_check_mode
+  block:
+    - name: Close previous SSH connection
+      ansible.builtin.meta: reset_connection
+
+    - name: Check key-only login and effective root access
+      ansible.builtin.command: id -u
+      become: true
+      vars:
+        ansible_password: null
+        ansible_ssh_private_key_file: "{{ controller_login_private_key | default(ssh_security_public_key_path | regex_replace('\\.pub$', '')) }}"
+        ansible_ssh_extra_args: >-
+          -o ControlMaster=no -o ControlPath=none -o IdentitiesOnly=yes
+          -o BatchMode=yes -o PreferredAuthentications=publickey
+          -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no
+      register: ssh_security_key_probe
+      changed_when: false
+      no_log: true
+      failed_when: ssh_security_key_probe.rc != 0 or ssh_security_key_probe.stdout | trim != '0'
+
+    - name: Close key verification connection
+      ansible.builtin.meta: reset_connection
 
 - name: Deploy SSH security configuration
   ansible.builtin.copy:

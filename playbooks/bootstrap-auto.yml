@@ -34,7 +34,7 @@
       ansible.builtin.raw: "{{ bootstrap_probe_command }}"
       become: false
       vars:
-        ansible_password: "{{ vault_ansible_password }}"
+        ansible_password: "{{ (vault_host_credentials | default({})).get(server_id | default(''), {}).get('password', vault_ansible_password) }}"
         ansible_ssh_extra_args: >-
           -o ControlMaster=no -o ControlPath=none -o BatchMode=no
           -o PreferredAuthentications=password,keyboard-interactive
@@ -48,7 +48,7 @@
       # A valid key-only probe (including NEW) needs no password attempt.
       # Avoid an expected SSH authentication rejection from being logged as
       # UNREACHABLE before key-authorized fresh hosts can be selected.
-      when: bootstrap_auto_key_code == ''
+      when: bootstrap_auto_key_code == '' and (vault_host_credentials | default({})).get(server_id | default(''), {}).get('password', '__legacy__') != ''
 
     - name: Parse initial password probe response
       ansible.builtin.set_fact:
