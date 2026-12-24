@@ -1,0 +1,80 @@
+---
+- name: Read-only infrastructure audit
+  hosts: all
+  gather_facts: false
+  become: true
+  roles:
+    - infrastructure_audit
+  tasks:
+    - name: Summarize all selected hosts including failed and unreachable
+      ansible.builtin.debug:
+        msg: >-
+          {{ item }}: {{ 'UNREACHABLE' if r.unreachable | default(false) else
+          'FAILED' if r.failed | default(false) or r.report is not defined else r.report.status }}
+          CPU={{ (r.report.cpu | default({}, true)).busy_pct | default("UNKNOWN") if r.report is defined else "UNKNOWN" }}
+          RAM={{ (r.report.memory | default({}, true)).used_pct | default("UNKNOWN") if r.report is defined else "UNKNOWN" }}
+          Conntrack={{ (r.report.conntrack | default({}, true)).used_pct | default("UNKNOWN") if r.report is defined else "UNKNOWN" }}
+      vars:
+        r: "{{ hostvars[item].infrastructure_audit_result | default({}) }}"
+      loop: "{{ ansible_play_hosts_all }}"
+      run_once: true
+      delegate_to: localhost
+
+    - name: Display per-host sanitized audit report
+      ansible.builtin.debug:
+        msg: "{{ infrastructure_audit_result.report }}"
+      when: infrastructure_audit_result.report is defined
+
+    - name: Ensure optional controller report directory is private
+      ansible.builtin.file:
+        path: "{{ audit_report_dir }}"
+        state: directory
+        mode: '0700'
+      when: audit_report_dir | default('') | length > 0
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: Build sanitized fleet summary
+      ansible.builtin.set_fact:
+        audit_fleet_summary: >-
+          {{ audit_fleet_summary | default({}) | combine({item: {
+          'status': 'UNREACHABLE' if r.unreachable | default(false) else
+          'FAILED' if r.report is not defined else r.report.status,
+          'cpu': r.report.cpu | default(none), 'memory': r.report.memory | default(none),
+          'conntrack': r.report.conntrack | default(none)}}) }}
+      vars:
+        r: "{{ hostvars[item].infrastructure_audit_result | default({}) }}"
+      loop: "{{ ansible_play_hosts_all }}"
+      run_once: true
+      no_log: true
+      when: audit_report_dir | default('') | length > 0
+
+    - name: Save optional fleet summary on controller
+      ansible.builtin.copy:
+        dest: "{{ audit_report_dir }}/summary.json"
+        content: "{{ audit_fleet_summary | to_nice_json }}"
+        mode: '0600'
+      delegate_to: localhost
+      become: false
+      run_once: true
+      when: audit_report_dir | default('') | length > 0
+
+    - name: Save optional per-host diagnostic report on controller
+      ansible.builtin.copy:
+        dest: "{{ audit_report_dir }}/{{ item | hash('sha256') }}.json"
+        content: >-
+          {{ {'host': item, 'result': hostvars[item].infrastructure_audit_result.report | default({}),
+          'unreachable': hostvars[item].infrastructure_audit_result.unreachable | default(false),
+          'failed': (hostvars[item].infrastructure_audit_result.report is not defined and not (hostvars[item].infrastructure_audit_result.unreachable | default(false)))} | to_nice_json }}
+        mode: '0600'
+      loop: "{{ ansible_play_hosts_all }}"
+      delegate_to: localhost
+      become: false
+      run_once: true
+      when: audit_report_dir | default('') | length > 0
+
+    - name: Report incomplete audit as failed
+      ansible.builtin.assert:
+        that: infrastructure_audit_result.report is defined
+        fail_msg: Audit unavailable for this host; see fleet summary.
