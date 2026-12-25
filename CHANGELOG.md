@@ -6,6 +6,15 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
+### Changed
+
+- Redesign the interactive Inventory Manager with a controller dashboard,
+  project/Ansible versions, colored hierarchical menus, searchable server
+  tables, details, numbered selections and contextual workflow help. Existing
+  migration, trust and explicit commit/activation safeguards remain intact.
+- Normalize group member ordering before managed inventory round-trip validation
+  so rename and multi-server edits do not fail solely because of list order.
+
 ## [1.6.0] - 2026-12-24
 
 Combined A0/A1/A2 Infrastructure Foundation release candidate (planned 1.4,

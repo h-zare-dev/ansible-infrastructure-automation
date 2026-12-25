@@ -25,6 +25,7 @@ except ImportError:
     yaml = None  # The backup service also imports the stdlib-only lock helpers.
 
 import controller_manager as local
+import inventory_ui as ui
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}')
@@ -340,6 +341,11 @@ class Manager:
             if str(v.get('server_country', '')).upper() == 'IR' or v.get('deployment_profile') == 'iran_tunnel':
                 v['iran_ip_block_enabled'] = False
         metadata_groups(data)
+        # Match the canonical ordering of Ansible's static parser. Rename/add
+        # and bulk membership append entries; their insertion order is not state.
+        for spec in data['groups'].values():
+            spec['hosts'].sort()
+            spec['children'].sort()
         validate(data)
         blob = yaml_inventory(data)
         require(staged_parse(self.directory, blob, check_pins=True, vault_file=self.vault_file) == data, 'Generated inventory did not round-trip.')
@@ -433,12 +439,14 @@ class Manager:
         v.update(TRUST, controller_host_key=key, controller_trust_mode='pinned', ansible_become_password=BECOME)
         v.setdefault('ansible_ssh_private_key_file', '~/.ssh/ansible_ssh_key')
 
-    def edit(self, data, name, new=False):
+    def edit(self, data, name, new=False, terminal=None):
         v = data['hosts'][name]
         def ask(key, prompt, default=''):
-            value = input(f'{prompt} [{v.get(key, default)}]: ').strip()
+            value = input(f'{prompt} [{ui.safe(v.get(key, default))}]: ').strip()
             if value:
                 v[key] = value
+        if terminal:
+            terminal.heading('Connection', name)
         old_endpoint = endpoint(v.get('ansible_host', name), int(v.get('ansible_port', 22)))
         ask('ansible_host', 'IP or DNS', name)
         ask('ansible_port', 'SSH port', 22)
@@ -446,8 +454,14 @@ class Manager:
         if endpoint(v.get('ansible_host', name), v['ansible_port']) != old_endpoint:
             v.pop('controller_host_key', None)
         profiles = self.profiles()
-        print('Provider choices:', ', '.join(profiles['provider']))
-        ask('server_provider', 'Provider', 'custom')
+        if terminal:
+            terminal.heading('Provider & SSH profile')
+            choice = ui.pick_profile(terminal, 'Provider', profiles['provider'], v.get('server_provider', 'custom'))
+            if choice is not None:
+                v['server_provider'] = choice
+        else:
+            print('Provider choices:', ', '.join(profiles['provider']))
+            ask('server_provider', 'Provider', 'custom')
         require(v.get('server_provider', 'custom') in profiles['provider'], 'Unknown provider profile.')
         hints = profiles['provider'][v.get('server_provider', 'custom')]
         print('Suggested SSH users:', ', '.join(hints))
@@ -455,22 +469,38 @@ class Manager:
         if v.get('ansible_user'):
             require(NAME.fullmatch(v['ansible_user']), 'Invalid user.')
             v['ansible_become'] = v['ansible_user'] != 'root'
+        if terminal:
+            terminal.heading('Server metadata')
         for key, prompt in [('server_country', 'Country ISO code'), ('server_location', 'Location'), ('server_kind', 'VPS/Dedicated'),
                             ('server_hardware', 'Hardware description'), ('server_environment', 'Environment'), ('server_pool', 'Pool'),
                             ('server_maintenance_group', 'Maintenance group')]:
             ask(key, prompt)
         country = v.get('server_country', '')
         require(not country or re.fullmatch(r'[A-Za-z]{2}', country), 'Country must be a two-letter code.')
-        print('Deployment choices:', ', '.join(profiles['deployment']))
         previous = v.get('deployment_profile', 'custom')
-        ask('deployment_profile', 'Deployment profile', previous)
+        if terminal:
+            terminal.heading('Deployment & performance')
+            choice = ui.pick_profile(terminal, 'Deployment profile', profiles['deployment'], previous)
+            if choice is not None:
+                v['deployment_profile'] = choice
+        else:
+            print('Deployment choices:', ', '.join(profiles['deployment']))
+            ask('deployment_profile', 'Deployment profile', previous)
         selected = v.get('deployment_profile', 'custom')
         require(selected in profiles['deployment'], 'Unknown deployment profile.')
-        print('Performance choices:', ', '.join(profiles['performance']))
-        ask('performance_profile', 'Performance profile', 'custom')
+        if terminal:
+            choice = ui.pick_profile(terminal, 'Performance profile', profiles['performance'], v.get('performance_profile', 'custom'))
+            if choice is not None:
+                v['performance_profile'] = choice
+        else:
+            print('Performance choices:', ', '.join(profiles['performance']))
+            ask('performance_profile', 'Performance profile', 'custom')
         require(v.get('performance_profile', 'custom') in profiles['performance'], 'Unknown performance profile.')
         current = [g for g in memberships(data, name) if not g.startswith(AUTO_PREFIX)]
         suggested = sorted(set(current) | set(profiles['deployment'][selected]))
+        if terminal:
+            terminal.heading('Functional groups')
+            terminal.note('Existing groups: ' + ', '.join(g for g in sorted(data['groups']) if not g.startswith(AUTO_PREFIX)))
         text = input('Functional groups, comma separated [' + ','.join(suggested) + ']: ').strip()
         set_groups(data, name, [g.strip() for g in text.split(',') if g.strip()] if text else suggested)
         if country.upper() == 'IR' or selected == 'iran_tunnel':
@@ -479,158 +509,289 @@ class Manager:
             v['ansible_host'] = name
 
     def menu(self):
+        terminal = ui.Terminal()
+        version = ui.project_version(ROOT)
+        page = None
         while True:
-            print('\nInventory: 1 List/search | 2 Import INI | 3 Add | 4 Edit/IP/groups | 5 Rename | 6 Remove | 7 Pin key | 8 Credentials | 9 Activate | 10 Classic | 11 Profiles | 12 Bulk add | 13 Multi-group | 14 Import SSH key | 15 Replace server | 0 Exit')
             try:
-                option = input('Choice: ').strip()
-                if option == '0':
-                    return
-                with inventory_lock(self.directory):
-                    if option == '2':
-                        self.import_ini(); continue
-                    if option == '10':
-                        if input('Switch selection to legacy INI? type CLASSIC: ') == 'CLASSIC':
-                            self.active.unlink(missing_ok=True)
+                if page is None:
+                    terminal.page('Main menu', version)
+                    terminal.panel(ui.controller_info() + self.menu_status())
+                    action = terminal.choice(ui.HOME, 'Exit')
+                    if action is None:
+                        return
+                    if action in ui.PAGES:
+                        page = action
                         continue
-                    if option == '11':
-                        print(json.dumps(self.profiles(), indent=2))
-                        print('Custom profile file:', self.custom)
-                        kind = input('Create custom provider/deployment/performance (blank = back): ').strip()
-                        if kind:
-                            require(kind in ('provider', 'deployment', 'performance'), 'Unknown profile type.')
-                            name = input('Profile name: ').strip()
-                            require(GROUP.fullmatch(name) and name not in self.profiles()[kind], 'Invalid or duplicate profile name.')
-                            extra = yaml.safe_load(private_read(self.custom)) if self.custom.exists() else {'provider': {}, 'deployment': {}, 'performance': []}
-                            if kind == 'performance':
-                                extra[kind].append(name)
-                            else:
-                                members = [x.strip() for x in input('Comma-separated SSH usernames / functional groups: ').split(',') if x.strip()]
-                                require(all((NAME if kind == 'provider' else GROUP).fullmatch(x) for x in members), 'Invalid profile member.')
-                                extra[kind][name] = members
-                            local.atomic_bytes(self.custom, yaml.safe_dump(extra).encode(), 0o600)
+                else:
+                    terminal.page(page, version)
+                    action = terminal.choice(ui.PAGES[page])
+                    if action is None:
+                        page = None
                         continue
-                    data = self.load()
-                    override_moves = []
-                    new_key = None
-                    revision = digest(private_read(self.managed))
-                    if option == '1':
-                        term = input('Filter by name or metadata (blank = all): ').lower()
-                        for name, v in sorted(data['hosts'].items()):
-                            safe = {k: val for k, val in v.items() if k in META - {'controller_host_key', 'controller_login_private_key'} or k in ('ansible_host', 'ansible_port', 'ansible_user')}
-                            line = f'{name} {json.dumps(safe, ensure_ascii=False)} groups={memberships(data, name)}'
-                            if term in line.lower():
-                                print(line)
-                        continue
-                    if option == '9':
-                        require(all(v.get('controller_host_key') and v.get('controller_trust_mode') == 'pinned' for v in data['hosts'].values()), 'Pin every host before activation.')
-                        require(staged_parse(self.directory, private_read(self.managed), check_pins=True, vault_file=self.vault_file) == data, 'Inventory validation failed.')
-                        if input('Use managed inventory? type ACTIVATE: ') == 'ACTIVATE':
-                            local.atomic_bytes(self.active, b'managed\n', 0o600)
-                            print('Use export ANSIBLE_INVENTORY="$(python3 scripts/inventory_manager.py path)"')
-                        continue
-                    if option == '12':
-                        # Bulk CSV is deliberately limited to non-secret metadata.
-                        import csv
-                        source = Path(input('CSV file (name,ip,port,provider,country,groups): ').strip())
-                        local.require_regular(source)
-                        with source.open(newline='') as stream:
-                            for row in csv.DictReader(stream):
-                                require(set(row) == {'name','ip','port','provider','country','groups'}, 'Unexpected CSV columns.')
-                                n = row['name']; require(n not in data['hosts'], 'Duplicate server name.')
-                                require(row['provider'] in self.profiles()['provider'], 'Unknown provider.')
-                                data['hosts'][n] = {'server_id': uuid.uuid4().hex, 'ansible_host': row['ip'], 'ansible_port': int(row['port'] or 22),
-                                                    'server_provider': row['provider'], 'server_country': row['country']}
-                                set_groups(data, n, [g for g in row['groups'].split(';') if g])
-                                if row['country'].upper() == 'IR':
-                                    data['hosts'][n]['iran_ip_block_enabled'] = False
-                        print('Candidate host count:', len(data['hosts']))
-                    elif option == '13':
-                        names = [n.strip() for n in input('Server names separated by comma: ').split(',')]
-                        require(all(n in data['hosts'] for n in names), 'Unknown server.')
-                        g = input('Add or remove group name: ').strip()
-                        require(not g.startswith(AUTO_PREFIX), 'Metadata groups are generated.')
-                        action = input('add/remove: ').strip()
-                        require(action in ('add', 'remove'), 'Invalid action.')
-                        for n in names:
-                            present = set(memberships(data, n))
-                            present.add(g) if action == 'add' else present.discard(g)
-                            set_groups(data, n, sorted(present))
-                    elif option in ('3','4','5','6','7','8','14','15'):
-                        name = input('Server name: ').strip()
-                        require(NAME.fullmatch(name), 'Invalid server name.')
-                        if option == '3':
-                            require(name not in data['hosts'], 'Server already exists.')
-                            data['hosts'][name] = {'server_id': uuid.uuid4().hex}
-                            self.edit(data, name, new=True)
-                        else:
-                            require(name in data['hosts'], 'Unknown server.')
-                            if option == '4':
-                                self.edit(data, name)
-                            elif option in ('5','6'):
-                                overrides = self.directory / 'host_vars'
-                                require(not overrides.is_symlink(), 'Unsafe host_vars directory.')
-                                sources = [(overrides / (name + suffix), suffix) for suffix in ('', '.yml', '.yaml', '.json')
-                                           if (overrides / (name + suffix)).exists() or (overrides / (name + suffix)).is_symlink()]
-                                require(all(not src.is_symlink() and (src.is_file() or src.is_dir()) for src, _ in sources), 'Unsafe host override.')
-                                groups = memberships(data, name)
-                                v = data['hosts'].pop(name)
-                                set_groups(data, name, [])
-                                if option == '5':
-                                    new = input('New name: ').strip(); require(NAME.fullmatch(new) and new not in data['hosts'], 'Invalid or duplicate name.')
-                                    v.setdefault('ansible_host', name)
-                                    data['hosts'][new] = v
-                                    set_groups(data, new, groups)
-                                    for src, suffix in sources:
-                                        override_moves.append((src, overrides / (new + suffix)))
-                                else:
-                                    for src, suffix in sources:
-                                        override_moves.append((src, self.state / 'retired' / v['server_id'] / ('host_vars' + suffix)))
-                                    print('Only inventory membership removed. Provider server and encrypted recovery credentials are retained.')
-                            elif option == '7':
-                                self.pin(data, name)
-                            elif option == '8':
-                                self.credential(data, name); continue
-                            elif option == '14':
-                                new_key = self.import_login_key(data, name)
-                            elif option == '15':
-                                require(input('Replacement creates a new logical server ID; type REPLACE: ') == 'REPLACE', 'Replacement cancelled.')
-                                v = data['hosts'][name]
-                                v['server_id'] = uuid.uuid4().hex
-                                for key in ('controller_host_key', 'controller_key_id', 'controller_login_private_key', 'ansible_ssh_private_key_file'):
-                                    v.pop(key, None)
-                                self.edit(data, name)
-                    else:
-                        print('Unknown choice'); continue
-                    if self.active.exists():
-                        for n, v in data['hosts'].items():
-                            if not v.get('controller_host_key'):
-                                print('Verified pin required for', n)
-                                self.pin(data, n)
-                    print('Candidate:', len(data['hosts']), 'hosts;', len(data['groups']), 'groups')
-                    for n, v in sorted(data['hosts'].items()):
-                        print(n, v.get('ansible_host', n), memberships(data, n), 'PINNED' if v.get('controller_host_key') else 'UNPINNED')
-                    if input('Commit inventory change? type YES: ') == 'YES':
-                        if self.active.exists():
-                            require(all(v.get('controller_host_key') for v in data['hosts'].values()), 'Deactivate managed selection before adding/readdressing an unpinned host.')
-                        moved = []
-                        try:
-                            for src, dest in override_moves:
-                                require(not dest.exists() and not dest.is_symlink(), 'Host override destination exists.')
-                                local.ensure_private_dir(dest.parent)
-                                src.rename(dest)
-                                moved.append((src, dest))
-                            if new_key:
-                                local.atomic_bytes(new_key[0], new_key[1], 0o600)
-                            self.commit(data, revision)
-                        except BaseException:
-                            if new_key:
-                                new_key[0].unlink(missing_ok=True)
-                            for src, dest in reversed(moved):
-                                dest.rename(src)
-                            raise
+                if not action:
+                    continue
+                item = next(item for item in (ui.HOME if page is None else ui.PAGES[page]) if item[4] == action)
+                terminal.page(item[1], version, item[2])
+                if action == 'help':
+                    ui.help_page(terminal, self.directory, self.vault_file)
+                elif action == '1':
+                    self.browse_servers(terminal, version)
+                    continue
+                elif action == 'groups':
+                    with inventory_lock(self.directory, shared=True):
+                        data = self.browse_snapshot()
+                    ui.show_groups(terminal, data)
+                else:
+                    with inventory_lock(self.directory):
+                        self.run_action(action, terminal)
+                terminal.pause()
+            except EOFError:
+                return
+            except KeyboardInterrupt:
+                terminal.note('Cancelled. Returning to menu.', 'yellow')
+                page = None
             except (local.BackupError, OSError, ValueError, TypeError, KeyError) as exc:
                 # Avoid printing raw parser/command errors which may include private data.
-                print(str(exc) if isinstance(exc, local.BackupError) else 'Operation failed; check input and private inventory.', file=sys.stderr)
+                terminal.note(str(exc) if isinstance(exc, local.BackupError) else
+                              'Operation failed; check input and private inventory.', 'red')
+                try:
+                    terminal.pause()
+                except EOFError:
+                    return
+                except KeyboardInterrupt:
+                    page = None
+
+    def menu_status(self):
+        rows = [('Inventory', self.directory)]
+        managed = self.managed.exists() or self.managed.is_symlink()
+        active = self.active.exists() or self.active.is_symlink()
+        rows.append(('Selection', 'Managed YAML (marker set)' if active else 'Classic INI'))
+        try:
+            if managed or active:
+                with inventory_lock(self.directory, shared=True):
+                    data = self.load()
+                rows.append(('YAML state', 'Local records loaded; run Validate for effective trust' if active else 'Staged; not selected'))
+            elif self.legacy.exists():
+                local.require_regular(self.legacy)
+                data = parse_inventory(self.legacy)
+                rows.append(('YAML state', 'Not imported'))
+            else:
+                return rows + [('Inventory status', 'No classic or managed inventory found')]
+            pinned = sum(ui.trust_label(v) == 'PINNED' for v in data['hosts'].values())
+            rows += [('Servers', len(data['hosts'])),
+                     ('Groups', f"{sum(not g.startswith(AUTO_PREFIX) for g in data['groups'])} functional / "
+                                f"{sum(g.startswith(AUTO_PREFIX) for g in data['groups'])} metadata"),
+                     ('SSH trust', f"{pinned}/{len(data['hosts'])} have pins (local records)")]
+        except (local.BackupError, OSError, ValueError, TypeError, KeyError):
+            rows.append(('Inventory status', 'Needs review; open Import & migration'))
+        return rows
+
+    def browse_snapshot(self):
+        if self.managed.exists() or self.managed.is_symlink() or self.active.exists():
+            return self.load()
+        local.require_regular(self.legacy)
+        return parse_inventory(self.legacy)
+
+    def browse_servers(self, terminal, version):
+        # Snapshot the inventory, then release the lock before waiting for input.
+        with inventory_lock(self.directory, shared=True):
+            data = self.browse_snapshot()
+        term = ''
+        while True:
+            terminal.page('List / search servers', version)
+            names = ui.matching_hosts(data, term)
+            terminal.note(f'{len(names)} of {len(data["hosts"])} servers' + (f' | Filter: {term}' if term else ''), 'cyan')
+            ui.host_table(terminal, data, names)
+            answer = input('\nServer number/name for details, / to search, 0 to back: ').strip()
+            if answer == '0':
+                return
+            if answer == '/':
+                term = input('Filter by name, address, provider, metadata or group (blank = all): ').strip()
+                continue
+            if answer not in names and answer.isascii() and answer.isdigit() and len(answer) < 10:
+                index = int(answer)
+                if 1 <= index <= len(names):
+                    answer = names[index - 1]
+            if answer in names:
+                terminal.page('Server details', version)
+                terminal.panel(ui.host_details(data, answer))
+                terminal.pause()
+            else:
+                terminal.note('Unknown server. Select a displayed number or name.', 'red')
+                terminal.pause()
+
+    def run_action(self, option, terminal):
+        # Called under the existing exclusive inventory lock. Keep all existing
+        # validation, confirmation and rollback semantics in the backend.
+        if option == 'validate':
+            data = self.load()
+            require(staged_parse(self.directory, private_read(self.managed), check_pins=True, vault_file=self.vault_file) == data, 'Inventory validation failed.')
+            self.active_path()
+            terminal.note(f'Validated managed YAML inventory; hosts: {len(data["hosts"])}', 'green')
+            return
+        if option == '2':
+            self.import_ini()
+            terminal.note('YAML staged successfully. Classic INI remains selected.', 'green')
+            return
+        if option == '10':
+            if input('Switch selection to legacy INI? type CLASSIC: ') == 'CLASSIC':
+                self.active.unlink(missing_ok=True)
+                terminal.note('Classic INI selected. Update ANSIBLE_INVENTORY in your shell.', 'green')
+            else:
+                terminal.note('Selection unchanged.', 'yellow')
+            return
+        if option == '11':
+            ui.show_profiles(terminal, self.profiles())
+            terminal.note(f'Custom profile file: {self.custom}')
+            kind = input('Create custom provider/deployment/performance (blank = back): ').strip()
+            if kind:
+                require(kind in ('provider', 'deployment', 'performance'), 'Unknown profile type.')
+                name = input('Profile name: ').strip()
+                require(GROUP.fullmatch(name) and name not in self.profiles()[kind], 'Invalid or duplicate profile name.')
+                extra = yaml.safe_load(private_read(self.custom)) if self.custom.exists() else {'provider': {}, 'deployment': {}, 'performance': []}
+                if kind == 'performance':
+                    extra[kind].append(name)
+                else:
+                    members = [x.strip() for x in input('Comma-separated SSH usernames / functional groups: ').split(',') if x.strip()]
+                    require(all((NAME if kind == 'provider' else GROUP).fullmatch(x) for x in members), 'Invalid profile member.')
+                    extra[kind][name] = members
+                local.atomic_bytes(self.custom, yaml.safe_dump(extra).encode(), 0o600)
+                terminal.note('Custom profile saved.', 'green')
+            return
+        data = self.load()
+        original = copy.deepcopy(data)
+        override_moves = []
+        new_key = None
+        revision = digest(private_read(self.managed))
+        if option == '9':
+            require(all(v.get('controller_host_key') and v.get('controller_trust_mode') == 'pinned' for v in data['hosts'].values()), 'Pin every host before activation.')
+            require(staged_parse(self.directory, private_read(self.managed), check_pins=True, vault_file=self.vault_file) == data, 'Inventory validation failed.')
+            if input('Use managed inventory? type ACTIVATE: ') == 'ACTIVATE':
+                local.atomic_bytes(self.active, b'managed\n', 0o600)
+                terminal.note('Managed YAML selected. Update ANSIBLE_INVENTORY in your shell using Help & commands.', 'green')
+            else:
+                terminal.note('Selection unchanged.', 'yellow')
+            return
+        if option == '12':
+            # Bulk CSV is deliberately limited to non-secret metadata.
+            import csv
+            source = Path(input('CSV file (name,ip,port,provider,country,groups): ').strip())
+            local.require_regular(source)
+            with source.open(newline='') as stream:
+                for row in csv.DictReader(stream):
+                    require(set(row) == {'name','ip','port','provider','country','groups'}, 'Unexpected CSV columns.')
+                    n = row['name']; require(n not in data['hosts'], 'Duplicate server name.')
+                    require(row['provider'] in self.profiles()['provider'], 'Unknown provider.')
+                    data['hosts'][n] = {'server_id': uuid.uuid4().hex, 'ansible_host': row['ip'], 'ansible_port': int(row['port'] or 22),
+                                        'server_provider': row['provider'], 'server_country': row['country']}
+                    set_groups(data, n, [g for g in row['groups'].split(';') if g])
+                    if row['country'].upper() == 'IR':
+                        data['hosts'][n]['iran_ip_block_enabled'] = False
+            print('Candidate host count:', len(data['hosts']))
+        elif option == '13':
+            names = ui.select_host(terminal, data, multiple=True)
+            if names is None:
+                return
+            require(all(n in data['hosts'] for n in names), 'Unknown server.')
+            g = input('Add or remove group name: ').strip()
+            require(not g.startswith(AUTO_PREFIX), 'Metadata groups are generated.')
+            action = input('add/remove: ').strip()
+            require(action in ('add', 'remove'), 'Invalid action.')
+            for n in names:
+                present = set(memberships(data, n))
+                present.add(g) if action == 'add' else present.discard(g)
+                set_groups(data, n, sorted(present))
+        elif option in ('3','4','5','6','7','8','14','15'):
+            name = input('New server name (0 = back): ').strip() if option == '3' else ui.select_host(terminal, data)
+            if name is None or (option == '3' and name == '0'):
+                return
+            require(NAME.fullmatch(name), 'Invalid server name.')
+            if option == '3':
+                require(name not in data['hosts'], 'Server already exists.')
+                data['hosts'][name] = {'server_id': uuid.uuid4().hex}
+                self.edit(data, name, new=True, terminal=terminal)
+            else:
+                require(name in data['hosts'], 'Unknown server.')
+                if option == '4':
+                    self.edit(data, name, terminal=terminal)
+                elif option in ('5','6'):
+                    overrides = self.directory / 'host_vars'
+                    require(not overrides.is_symlink(), 'Unsafe host_vars directory.')
+                    sources = [(overrides / (name + suffix), suffix) for suffix in ('', '.yml', '.yaml', '.json')
+                               if (overrides / (name + suffix)).exists() or (overrides / (name + suffix)).is_symlink()]
+                    require(all(not src.is_symlink() and (src.is_file() or src.is_dir()) for src, _ in sources), 'Unsafe host override.')
+                    groups = memberships(data, name)
+                    v = data['hosts'].pop(name)
+                    set_groups(data, name, [])
+                    if option == '5':
+                        new = input('New name: ').strip(); require(NAME.fullmatch(new) and new not in data['hosts'], 'Invalid or duplicate name.')
+                        v.setdefault('ansible_host', name)
+                        data['hosts'][new] = v
+                        set_groups(data, new, groups)
+                        for src, suffix in sources:
+                            override_moves.append((src, overrides / (new + suffix)))
+                    else:
+                        for src, suffix in sources:
+                            override_moves.append((src, self.state / 'retired' / v['server_id'] / ('host_vars' + suffix)))
+                        print('Only inventory membership removed. Provider server and encrypted recovery credentials are retained.')
+                elif option == '7':
+                    self.pin(data, name)
+                elif option == '8':
+                    self.credential(data, name); return
+                elif option == '14':
+                    new_key = self.import_login_key(data, name)
+                elif option == '15':
+                    require(input('Replacement creates a new logical server ID; type REPLACE: ') == 'REPLACE', 'Replacement cancelled.')
+                    v = data['hosts'][name]
+                    v['server_id'] = uuid.uuid4().hex
+                    for key in ('controller_host_key', 'controller_key_id', 'controller_login_private_key', 'ansible_ssh_private_key_file'):
+                        v.pop(key, None)
+                    self.edit(data, name, terminal=terminal)
+        else:
+            print('Unknown choice'); return
+        if self.active.exists():
+            for n, v in data['hosts'].items():
+                if not v.get('controller_host_key'):
+                    print('Verified pin required for', n)
+                    self.pin(data, n)
+        terminal.heading('Review candidate', f"{len(data['hosts'])} hosts / {len(data['groups'])} groups")
+        # Show changed entries and full direct memberships, including removals.
+        changed = sorted(n for n, v in data['hosts'].items()
+                         if v != original['hosts'].get(n) or memberships(data, n) != memberships(original, n))
+        removed = sorted(set(original['hosts']) - set(data['hosts']))
+        ui.host_table(terminal, data, changed)
+        for n in changed:
+            if len(changed) <= 5:
+                terminal.panel(ui.host_details(data, n))
+            else:
+                terminal.note(f"{n} groups: {', '.join(memberships(data, n)) or 'none'}", 'white')
+        for n in removed:
+            terminal.note(f'Removed: {n}', 'red')
+        if not changed and not removed:
+            terminal.note('No host changes.', 'yellow')
+        if input('Commit inventory change? type YES: ') == 'YES':
+            if self.active.exists():
+                require(all(v.get('controller_host_key') for v in data['hosts'].values()), 'Deactivate managed selection before adding/readdressing an unpinned host.')
+            moved = []
+            try:
+                for src, dest in override_moves:
+                    require(not dest.exists() and not dest.is_symlink(), 'Host override destination exists.')
+                    local.ensure_private_dir(dest.parent)
+                    src.rename(dest)
+                    moved.append((src, dest))
+                if new_key:
+                    local.atomic_bytes(new_key[0], new_key[1], 0o600)
+                self.commit(data, revision)
+            except BaseException:
+                if new_key:
+                    new_key[0].unlink(missing_ok=True)
+                for src, dest in reversed(moved):
+                    dest.rename(src)
+                raise
+            terminal.note('Inventory change saved and validated.', 'green')
+        else:
+            terminal.note('Inventory unchanged.', 'yellow')
 
 
 def main():

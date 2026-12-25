@@ -1,5 +1,8 @@
 """Synthetic tests for the Audit, inventory trust and v3 backup contracts."""
 import copy
+from contextlib import redirect_stdout
+import io
+import os
 import importlib.util
 import json
 from pathlib import Path
@@ -15,6 +18,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import controller_manager as old
 import controller_inventory_backup as bundle
 import inventory_manager as im
+import inventory_ui as ui
 
 spec = importlib.util.spec_from_file_location('linux_audit', ROOT / 'roles/infrastructure_audit/library/linux_audit.py')
 audit = importlib.util.module_from_spec(spec)
@@ -124,6 +128,81 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn(b'fixture-ssh', self.manager.managed.read_bytes())
         value = subprocess.check_output(['ansible-vault','view','--vault-password-file',str(password_file),str(self.manager.credentials)])
         self.assertIn(b'fixture-ssh', value)
+
+    def test_menu_navigation_search_details_and_safe_exit(self):
+        before = self.manager.managed.read_bytes()
+        out = io.StringIO()
+        with mock.patch('builtins.input', side_effect=['1', '/', 'node-02', '1', '0',
+                                                        '3', '1', '0', '6', '0']), \
+             mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
+            self.manager.menu()
+        value = out.getvalue()
+        for label in ('Ansible Inventory Manager', ui.project_version(ROOT), 'Ansible core',
+                      'Staged; not selected', '1 of 4 servers', 'Server details',
+                      'Direct groups', 'Browse groups', 'Help & commands',
+                      str(self.directory)):
+            self.assertIn(label, value)
+        self.assertNotIn('\x1b[', value)
+        self.assertEqual(self.manager.managed.read_bytes(), before)
+        self.assertFalse(self.manager.active.exists())
+
+    def test_menu_numbered_hosts_and_cancelled_change(self):
+        before = self.manager.managed.read_bytes()
+        # Manage servers -> Rename -> choose first host -> decline commit -> back.
+        with mock.patch('builtins.input', side_effect=['2', '3', '1', 'new-node', 'NO', '0', '0']), \
+             mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(io.StringIO()):
+            self.manager.menu()
+        self.assertEqual(self.manager.managed.read_bytes(), before)
+        # Now explicitly commit the rename; ID and address are preserved.
+        with mock.patch('builtins.input', side_effect=['2', '3', '1', 'new-node', 'YES', '0', '0']), \
+             mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(io.StringIO()):
+            self.manager.menu()
+        result = self.manager.load()
+        self.assertNotIn('node-01', result['hosts'])
+        self.assertEqual(result['hosts']['new-node']['server_id'], self.candidate['hosts']['node-01']['server_id'])
+        self.assertEqual(result['hosts']['new-node']['ansible_host'], self.candidate['hosts']['node-01']['ansible_host'])
+
+    def test_menu_activation_error_is_visible_and_back_works(self):
+        out = io.StringIO()
+        with mock.patch('builtins.input', side_effect=['5', '4', '0', '0']), \
+             mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
+            self.manager.menu()
+        self.assertIn('Pin every host before activation', out.getvalue())
+        self.assertFalse(self.manager.active.exists())
+
+    def test_menu_status_detects_legacy_drift_without_mutation(self):
+        self.manager.legacy.write_text('[all]\nchanged\n')
+        before = self.manager.managed.read_bytes()
+        status = dict(self.manager.menu_status())
+        self.assertIn('Needs review', status['Inventory status'])
+        self.assertEqual(self.manager.managed.read_bytes(), before)
+
+    def test_terminal_width_color_and_allowlisted_metadata(self):
+        data = copy.deepcopy(self.candidate)
+        v = data['hosts']['node-01']
+        v.update(ansible_password='fixture-hidden-password', controller_host_key='fixture-hidden-key',
+                 controller_login_private_key='fixture-hidden-path', server_location='Frankfurt\x1b[2J')
+        self.assertEqual(ui.matching_hosts(data, 'fixture-hidden'), [])
+        self.assertEqual(ui.matching_hosts(data, 'Frankfurt'), ['node-01'])
+        out = io.StringIO()
+        with mock.patch.object(ui.Terminal, 'width', new=38), \
+             mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
+            terminal = ui.Terminal()
+            ui.host_table(terminal, data, ['node-01'])
+            terminal.panel(ui.host_details(data, 'node-01'))
+        value = out.getvalue()
+        self.assertIn('192.0.2.10', value)
+        self.assertNotIn('fixture-hidden', value)
+        self.assertNotIn('\x1b', value)
+        self.assertTrue(all(len(line) <= 38 for line in value.splitlines()))
+        with mock.patch.object(ui.Terminal, 'interactive', new=True), \
+             mock.patch.dict(os.environ, {'TERM': 'xterm'}, clear=True):
+            terminal = ui.Terminal()
+            self.assertIn('\x1b[', terminal.paint('hello', 'cyan'))
+            with mock.patch.dict(os.environ, {'NO_COLOR': '1'}):
+                self.assertEqual(terminal.paint('hello', 'cyan'), 'hello')
+            with mock.patch.dict(os.environ, {'TERM': 'dumb'}):
+                self.assertFalse(terminal.screen_enabled)
 
     def test_backup_manifest_optional_allowlist(self):
         paths = old.Paths(repository=self.root)

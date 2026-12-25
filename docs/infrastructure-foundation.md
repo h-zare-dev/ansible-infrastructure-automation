@@ -51,7 +51,42 @@ ansible-playbook playbooks/operations/audit.yml --limit node-01
 
 The manager uses the installed Ansible virtual environment when necessary. Explicit `-i inventory/hosts.managed.yml` is also supported after activation; do not use the shadow inventory to deploy. `path` returns the selected inventory and checks effective host identity settings. On a new shell repeat the export, or configure the operator's shell profile after migration. To roll back, select Classic and reset `ANSIBLE_INVENTORY` to `inventory/hosts.ini` (or unset it). Do not roll back to legacy SSH trust after a mismatch. The original INI remains frozen while managed inventory is in use. A manual INI change after import blocks management until reconciled; there is no silent overwrite. Keep one selected source. Normal `ansible-playbook` without a selection still uses the classic default; automatic mode switching is not introduced by this release.
 
-The menu provides list/search by metadata, add/edit/rename/readdress/remove/replace, single and multi-host membership changes, custom provider/deployment/performance profiles, CSV import, credential and pin management, activate and Classic selection. Changes are previewed and explicitly confirmed; IDs are immutable except Replace. The CSV schema is intentionally non-secret:
+### Terminal interface
+
+The interactive manager uses the same terminal conventions as Port Forward Manager:
+a controller dashboard, colored navigation, a fresh screen per page and an explicit
+Back / Exit option. It reports the project **source** version from CHANGELOG
+(v1.6.0 for this candidate), separately from the installed Ansible core version,
+controller hostname, OS, kernel, CPU/RAM, uptime, selected inventory directory,
+local host/group counts and recorded SSH pins. These are local facts, not live
+remote health or verification of effective SSH trust. No extra UI package is
+required; narrow terminals use a stacked layout, and redirected streams or
+`TERM=dumb` disable terminal escape sequences. Set `NO_COLOR=1` for monochrome.
+
+| Main menu | What you can do |
+| --- | --- |
+| 1 — List / search servers | View the table, select a number or name for details; type `/` to filter by metadata or group. |
+| 2 — Manage servers | Add, edit IP/metadata, rename, remove or replace. Existing servers can be selected by number or name. |
+| 3 — Groups & profiles | Browse direct members and child groups, create provider/deployment/performance profiles, change membership in bulk. |
+| 4 — SSH & credentials | Pin host keys, save encrypted passwords, import existing login keys. |
+| 5 — Import & migration | Import INI/CSV, validate YAML, explicitly activate it or select Classic. |
+| 6 — Help & commands | Migration sequence and copyable commands for the current inventory directory. |
+| 0 — Back / Exit | Return to the parent menu, or exit at the main menu. |
+
+Changes are previewed and explicitly confirmed; IDs are immutable except Replace.
+Profile selections accept a number or name; Enter retains the previous/default
+value. Passwords, private keys and raw host keys are never displayed in tables or
+server details. Enter returns from results; Ctrl-C cancels the current prompt
+and returns to the main menu. The command-line `import`, `validate` and `path`
+entry points remain unchanged.
+
+To reopen an already migrated temporary inventory without importing again:
+
+```bash
+python3 scripts/inventory_manager.py --inventory-dir /path/to/migration menu
+```
+
+The CSV schema is intentionally non-secret:
 
 ```csv
 name,ip,port,provider,country,groups
