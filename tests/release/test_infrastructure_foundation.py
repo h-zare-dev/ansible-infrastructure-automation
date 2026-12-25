@@ -131,6 +131,189 @@ class InventoryTests(unittest.TestCase):
             ['ansible-vault', 'view', '--vault-password-file', str(self.manager.vault_file),
              str(self.manager.credentials)]))['vault_host_credentials']
 
+    def public_fixture(self, name, key_type='ed25519'):
+        path = self.root / name
+        subprocess.run(['ssh-keygen', '-q', '-t', key_type, '-N', '', '-f', str(path)], check=True)
+        return ' '.join(path.with_suffix('.pub').read_text().split()[:2])
+
+    def bulk_import(self, source, answer='TRUST VERIFIED KEYS'):
+        out = io.StringIO()
+        with mock.patch('builtins.input', side_effect=[str(source), answer]), redirect_stdout(out):
+            self.manager.run_action('bulk_pin', ui.Terminal())
+        return out.getvalue()
+
+    def test_manual_pin_still_accepts_new_or_readdressed_unsaved_candidate(self):
+        key = self.public_fixture('manual-fixture')
+        data = self.manager.load()
+        data['hosts']['node-01']['ansible_host'] = '192.0.2.99'
+        with mock.patch('builtins.input', side_effect=[key, im.fingerprint(key)]), redirect_stdout(io.StringIO()):
+            self.manager.pin(data, 'node-01')
+        self.assertEqual(data['hosts']['node-01']['ansible_host'], '192.0.2.99')
+        data['hosts']['new-node'] = {'server_id': 'a' * 32, 'ansible_host': '192.0.2.90', 'ansible_port': 2222}
+        with mock.patch('builtins.input', side_effect=[key, im.fingerprint(key)]), redirect_stdout(io.StringIO()):
+            self.manager.pin(data, 'new-node')
+        self.assertEqual(data['hosts']['new-node']['ansible_host'], '192.0.2.90')
+        self.assertEqual(data['hosts']['new-node']['ansible_port'], 2222)
+
+    def test_bulk_pin_hashed_and_custom_port_cancel_then_activate(self):
+        keys = [self.public_fixture('bulk-key-' + str(i)) for i in range(4)]
+        data = self.manager.load()
+        data['hosts']['node-02']['ansible_port'] = 2222
+        data['hosts']['node-03']['ansible_host'] = '2001:db8::33'
+        self.manager.commit(data, im.digest(self.manager.managed.read_bytes()))
+        verified = self.root / 'verified-known-hosts'
+        verified.write_text(f'192.0.2.10 {keys[0]}\n[192.0.2.11]:2222 {keys[1]}\n'
+                            f'2001:db8::33 {keys[2]}\n')
+        subprocess.run(['ssh-keygen', '-H', '-f', str(verified)], check=True, capture_output=True)
+        before_source = verified.read_bytes()
+        self.assertIn(b'|1|', before_source)
+        original = self.manager.managed.read_bytes()
+        known = self.manager.known.read_bytes()
+        legacy = self.manager.legacy.read_bytes()
+        output = self.bulk_import(verified, 'NO')
+        self.assertIn('3 ready', output)
+        self.assertIn('1 missing or need review', output)
+        self.assertIn('cancelled', output)
+        self.assertEqual(original, self.manager.managed.read_bytes())
+        self.assertEqual(known, self.manager.known.read_bytes())
+        output = self.bulk_import(verified)
+        self.assertIn('3/4 pinned', output)
+        self.assertIn(im.fingerprint(keys[0]), output)
+        self.assertNotIn(keys[0].split()[1], output)
+        self.assertEqual(before_source, verified.read_bytes())
+        self.assertEqual(legacy, self.manager.legacy.read_bytes())
+        result = self.manager.load()
+        for i in range(3):
+            self.assertEqual(result['hosts'][f'node-0{i+1}']['controller_host_key'], keys[i])
+        self.assertIn('[192.0.2.11]:2222 ', self.manager.known.read_text())
+        self.assertIn('2001:db8::33 ', self.manager.known.read_text())
+        self.assertNotIn('controller_host_key', result['hosts']['node-04'])
+        self.assertEqual(self.manager.active_path(), self.manager.legacy)
+        saved = self.manager.managed.read_bytes()
+        saved_pins = self.manager.known.read_bytes()
+        with mock.patch('builtins.input', side_effect=[str(verified)]), redirect_stdout(io.StringIO()):
+            self.manager.run_action('bulk_pin', ui.Terminal())
+        self.assertEqual(saved, self.manager.managed.read_bytes())
+        self.assertEqual(saved_pins, self.manager.known.read_bytes())
+        with self.assertRaisesRegex(old.BackupError, '1 of 4 servers are unpinned'):
+            self.manager.run_action('9', ui.Terminal())
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.manager.run_action('pin_status', ui.Terminal())
+        self.assertIn('3/4 pinned', out.getvalue())
+        self.assertNotIn(keys[0].split()[1], out.getvalue())
+        # A second independently verified source completes the fleet without replacing prior pins.
+        verified.write_text(f'203.0.113.10 {keys[3]}\n')
+        self.assertIn('4/4 pinned', self.bulk_import(verified))
+        self.assertFalse(self.manager.active.exists())
+        with mock.patch('builtins.input', return_value='ACTIVATE'), redirect_stdout(io.StringIO()):
+            self.manager.run_action('9', ui.Terminal())
+        self.assertEqual(self.manager.active_path(), self.manager.managed)
+
+    def test_bulk_pin_conflicts_revocation_wildcards_and_algorithm_choice(self):
+        key_a = self.public_fixture('fixture-a')
+        key_b = self.public_fixture('fixture-b')
+        key_c = self.public_fixture('fixture-c')
+        revoked = self.public_fixture('fixture-revoked')
+        ecdsa = self.public_fixture('fixture-ecdsa', 'ecdsa')
+        source = self.root / 'verified-keys'
+        source.write_text(f'192.0.2.10 {key_a}\n192.0.2.10 {key_b}\n'
+                          f'@revoked 192.0.2.11 {revoked}\n192.0.2.11 {revoked}\n'
+                          f'198.51.100.* {key_c}\n'
+                          f'203.0.113.10 {ecdsa}\n203.0.113.10 {key_c}\n'
+                          f'203.0.113.10 {key_c}\n')
+        output = self.bulk_import(source)
+        self.assertIn('Conflicting keys of the same type', ' '.join(output.split()))
+        self.assertIn('Revoked key matches', ' '.join(output.split()))
+        self.assertIn('Wildcard/negated host pattern', ' '.join(output.split()))
+        self.assertIn('1/4 pinned', output)
+        hosts = self.manager.load()['hosts']
+        self.assertEqual(hosts['node-04']['controller_host_key'], key_c)
+        for name in ('node-01', 'node-02', 'node-03'):
+            self.assertNotIn('controller_host_key', hosts[name])
+        self.assertFalse(self.manager.active.exists())
+
+    def test_bulk_pin_rejects_ca_and_global_revocation(self):
+        key_a = self.public_fixture('fixture-ca')
+        key_b = self.public_fixture('fixture-revoked')
+        source = self.root / 'verified-keys'
+        source.write_text(f'@cert-authority 192.0.2.10 {key_a}\n'
+                          f'@revoked 198.51.100.10 {key_b}\n'
+                          f'192.0.2.11 {key_b}\n')
+        before = self.manager.managed.read_bytes()
+        known = self.manager.known.read_bytes()
+        out = io.StringIO()
+        with mock.patch('builtins.input', side_effect=[str(source)]), redirect_stdout(out):
+            self.manager.run_action('bulk_pin', ui.Terminal())
+        output = ' '.join(out.getvalue().split())
+        self.assertIn('Certificate-authority records require manual review', output)
+        self.assertIn('Revoked key matches this endpoint', output)
+        self.assertIn('No new verified host keys', output)
+        self.assertEqual(before, self.manager.managed.read_bytes())
+        self.assertEqual(known, self.manager.known.read_bytes())
+
+    def test_bulk_pin_never_replaces_existing_pin_and_blocks_batch(self):
+        key_a = self.public_fixture('fixture-original')
+        key_b = self.public_fixture('fixture-replacement')
+        key_c = self.public_fixture('fixture-other')
+        source = self.root / 'verified-keys'
+        source.write_text(f'192.0.2.10 {key_a}\n')
+        self.bulk_import(source)
+        before = self.manager.managed.read_bytes()
+        known = self.manager.known.read_bytes()
+        source.write_text(f'192.0.2.10 {key_b}\n192.0.2.11 {key_c}\n')
+        with self.assertRaisesRegex(old.BackupError, 'Existing pin conflict'):
+            self.bulk_import(source)
+        self.assertEqual(before, self.manager.managed.read_bytes())
+        self.assertEqual(known, self.manager.known.read_bytes())
+
+    def test_bulk_pin_rolls_back_pins_if_inventory_write_fails(self):
+        key = self.public_fixture('fixture-public')
+        source = self.root / 'verified-keys'
+        source.write_text(f'192.0.2.10 {key}\n192.0.2.11 {key}\n')
+        before = self.manager.managed.read_bytes()
+        known = self.manager.known.read_bytes()
+        original_write = old.atomic_bytes
+
+        def write(path, blob, mode):
+            if path == self.manager.managed:
+                raise OSError('synthetic inventory write failure')
+            original_write(path, blob, mode)
+
+        with mock.patch.object(old, 'atomic_bytes', side_effect=write):
+            with self.assertRaisesRegex(OSError, 'synthetic inventory write failure'):
+                self.bulk_import(source)
+        self.assertEqual(before, self.manager.managed.read_bytes())
+        self.assertEqual(known, self.manager.known.read_bytes())
+        self.assertFalse(self.manager.active.exists())
+
+    def test_bulk_pin_rejects_untrusted_file_and_inherited_endpoint_conflict(self):
+        key = self.public_fixture('fixture-public')
+        source = self.root / 'verified-keys'
+        source.write_text(f'192.0.2.10 {key}\n')
+        before = self.manager.managed.read_bytes()
+        known = self.manager.known.read_bytes()
+        source.chmod(0o666)
+        with self.assertRaisesRegex(old.BackupError, 'not group/world writable'):
+            self.bulk_import(source)
+        source.chmod(0o600)
+        link = self.root / 'linked'
+        link.symlink_to(source)
+        with self.assertRaisesRegex(old.BackupError, 'regular verified'):
+            self.bulk_import(link)
+        # A login private key must never be treated as a public known_hosts file.
+        with self.assertRaisesRegex(old.BackupError, 'Invalid known_hosts record'):
+            self.bulk_import(self.root / 'fixture-public')
+        source.write_text(f'192.0.2.99 {key}\n')
+        (self.directory / 'host_vars').mkdir()
+        (self.directory / 'host_vars/node-01.yml').write_text('ansible_host: 192.0.2.99\n')
+        out = io.StringIO()
+        with mock.patch('builtins.input', side_effect=[str(source)]), redirect_stdout(out):
+            self.manager.run_action('bulk_pin', ui.Terminal())
+        self.assertIn('Effective endpoint differs', ' '.join(out.getvalue().split()))
+        self.assertEqual(before, self.manager.managed.read_bytes())
+        self.assertEqual(known, self.manager.known.read_bytes())
+
     def test_encrypted_credentials_no_plaintext_in_inventory(self):
         self.vault_fixture()
         self.change_auth(['node-01', '1', '2', 'YES'], ['fixture-ssh', 'fixture-sudo'])

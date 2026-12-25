@@ -8,6 +8,13 @@ The project follows Semantic Versioning for published releases.
 
 ### Added
 
+- Bulk import independently verified public SSH host keys from a selected
+  OpenSSH known_hosts file and view per-server pin status. Match exact
+  endpoints (including hashed names and custom ports), report missing,
+  conflicting, revoked or unsupported records, preview fingerprints and
+  commit eligible pins together only after explicit trust confirmation.
+  Preserve existing pins and require review of existing-pin conflicts.
+
 - Choose shared or per-server Vault password versus reusable SSH login key during
   Add/Edit/Replace, with explicit sudo credential selection and encrypted
   transactional updates. Register named private keys once and use them across

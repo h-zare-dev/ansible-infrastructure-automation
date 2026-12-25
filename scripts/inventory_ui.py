@@ -71,6 +71,8 @@ PAGES = {
         ('2', 'Server authentication', 'Select password or SSH key for an existing server', 'yellow', '8'),
         ('3', 'Import per-host key (legacy)', 'Keep the previous per-server key workflow', 'yellow', '14'),
         ('4', 'Named SSH keys', 'List and register reusable SSH login keys', 'green', 'named_keys'),
+        ('5', 'Bulk import verified host keys', 'Preview and pin from an independently verified file', 'green', 'bulk_pin'),
+        ('6', 'Pin status', 'Show pinned and remaining server identities', 'cyan', 'pin_status'),
     ],
     'Import & migration': [
         ('1', 'Import classic INI', 'Create a staged YAML inventory', 'green', '2'),

@@ -29,6 +29,44 @@ Existing INI commands keep the documented legacy behavior, including `host_key_c
 3. Pin all hosts before activating the managed inventory. Test a read-only Audit on one host. Change the pin only after independently verifying a rebuild or readdress. Removal removes the matching entry from the dedicated trust file, never the provider resource or unrelated OpenSSH trust.
 4. Pinned Bootstrap skips the global known-hosts reset. SSH hardening preserves other authorized keys, stages the official key and verifies key-only login with effective root privilege using a new session before writing sshd configuration. Existing SSH handler validation/reconnect and marker ordering remain. Review the real SSH server's effective config, emergency access and sudo policy on a canary before rolling out. This is a staged migration, not a guarantee of reconnect if an external provider/firewall or sshd policy changes concurrently.
 
+
+### Bulk host-key migration
+
+Open **SSH & credentials > Bulk import verified host keys [5]**. Supply the path to a
+regular, operator/root-owned OpenSSH `known_hosts` file that contains public host keys
+whose identities were independently verified through provider consoles, trusted
+provisioning records or an already independently verified trust store. The manager
+does not automatically trust the ordinary legacy `~/.ssh/known_hosts`, nor does
+it run SSH or `ssh-keyscan`: the legacy Ansible configuration disables host-key
+checking, and an unauthenticated scan cannot establish identity.
+
+The source format is the standard OpenSSH record, for example (substitute the actual
+verified public key; the placeholders are not valid keys):
+
+```text
+192.0.2.10 ssh-ed25519 VERIFIED_PUBLIC_KEY_BASE64
+[192.0.2.11]:2222 ssh-ed25519 VERIFIED_PUBLIC_KEY_BASE64
+```
+
+The manager matches the actual effective IP/DNS and port, including hashed
+known_hosts entries, without guessing aliases. Duplicate identical records are
+deduplicated; multiple verified algorithms are supported (prefer Ed25519, then
+supported ECDSA/RSA). Conflicting same-algorithm keys, wildcard/negated records,
+revocations, certificate authorities, unsupported types and ambiguous endpoints
+require independent review. It reports READY, PINNED, MISSING and REVIEW and shows
+only SHA256 fingerprints, not raw key material. Existing pins are never replaced
+by bulk import, and a conflict with a previously pinned host blocks the entire
+batch. The source is not modified or retained.
+
+Review the list and type `TRUST VERIFIED KEYS` only if all READY keys were independently
+verified. Only READY hosts are changed; the existing transactional pin/inventory
+write and effective-variable validation apply. Cancellation writes nothing.
+The **Pin status [6]** view reports pinned and remaining hosts; verify missing or
+ambiguous identities with the provider console and use single pin or another
+verified source. Bulk import never activates managed YAML. Once all hosts are pinned,
+use the existing explicit Activate action. Do not infer identity merely from
+successful SSH login using an Ansible key.
+
 The Add/Edit wizard and SSH & credentials menu share the same authentication selector. Password input is hidden. Enter under Password inherits the existing shared Vault password; a non-empty password is an encrypted server-specific override. Explicit SSH key selection records an empty SSH password (key-only, no password fallback in Auto Bootstrap). For non-root or inherited users, the sudo credential selector offers shared Vault, a custom encrypted sudo password, or passwordless sudo. Per-server overrides are stored in `inventory/group_vars/all/host_credentials.yml`, indexed by immutable server ID. No plaintext password is stored in managed YAML, command arguments, or normal output. The credential update is prepared as ciphertext only after confirmation and rolled back on a failed inventory commit. Existing per-server login-key imports remain supported. Named login keys live in private `.manager/named_keys/<name>` files and may be reused by multiple hosts. Key registration copies an existing operator-owned unencrypted private key; it does not install keys remotely. Use an operator-controlled SSH agent for passphrase-protected keys. Bootstrap honors the selected login-key reference and existing encrypted credential behavior; Auto Bootstrap's separate official controller-key provisioning gate is unchanged. Pinned inventory supplies the per-host sudo credential to ordinary Ansible operations. Do not embed cleartext passwords or arbitrary commands in inventory variables.
 
 A readdress preserves the ID but invalidates the old pin. Replace creates a new logical ID and requires a new pin/credentials. Decommission removes inventory membership; old local credentials are retained for recovery until the operator explicitly retires them. No provider API deletion. Upstream unsigned release artifacts, shared delegated writes, existing watchdog restart policy and firewall ownership are reviewed below; cryptographic upstream verification and global restart coordinator are outside this migration.
@@ -71,7 +109,7 @@ required; narrow terminals use a stacked layout, and redirected streams or
 | 1 — List / search servers | View separate Address and Port columns, provider/country, kind, deployment/performance/maintenance, functional groups (including parents), hardware, environment, location, pool and trust status. On narrow screens the metadata appears below each row, never hidden. Select a number or name for full details; type `/` to filter. |
 | 2 — Manage servers | Add, edit IP/metadata, rename, remove or replace. Existing servers can be selected by number or name. |
 | 3 — Groups & profiles | Browse direct members and child groups, create provider/deployment/performance/maintenance/environment profiles, edit deployment suggestions, change membership in bulk. |
-| 4 — SSH & credentials | Pin host keys, choose per-server authentication, import existing per-host keys, register reusable named keys. |
+| 4 — SSH & credentials | Pin host keys individually or in bulk from verified sources, view pin status, choose per-server authentication, import existing per-host keys and register reusable named keys. |
 | 5 — Import & migration | Import INI/CSV, validate YAML, explicitly activate it or select Classic. |
 | 6 — Help & commands | Migration sequence and copyable commands for the current inventory directory. |
 | 0 — Back / Exit | Return to the parent menu, or exit at the main menu. |
