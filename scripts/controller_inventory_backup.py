@@ -19,6 +19,8 @@ def allowed(name):
         return False
     if name in FIXED:
         return True
+    if re.fullmatch(r'inventory/\.manager/named_keys/[a-z][a-z0-9_-]{0,62}', name):
+        return True
     if re.fullmatch(r'inventory/\.manager/keys/[0-9a-f]{32}', name) or re.fullmatch(r'inventory/\.manager/retired/[0-9a-f]{32}/host_vars(?:\.(?:yml|yaml|json)|/[A-Za-z0-9_][A-Za-z0-9_.-]*)?', name):
         return True
     return bool(re.fullmatch(r'inventory/(?:host_vars|group_vars)/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)?', name))
@@ -39,7 +41,7 @@ def path_for(paths, name):
 def collect(paths):
     root = paths.repository
     candidates = {name for name in FIXED if (root / name).exists() or (root / name).is_symlink()}
-    for sub in ('inventory/host_vars', 'inventory/group_vars', 'inventory/.manager/keys', 'inventory/.manager/retired'):
+    for sub in ('inventory/host_vars', 'inventory/group_vars', 'inventory/.manager/keys', 'inventory/.manager/named_keys', 'inventory/.manager/retired'):
         directory = root / sub
         if directory.is_symlink():
             raise old.BackupError('Symlinked inventory directory.')
@@ -69,7 +71,7 @@ def read_extra(paths, name):
     old.require_regular(path)
     if path.stat().st_uid != os.geteuid():
         raise old.BackupError('Inventory file is not owned by the operator.')
-    if name in FIXED or '/.manager/keys/' in name:
+    if name in FIXED or '/.manager/keys/' in name or '/.manager/named_keys/' in name:
         return manager.private_read(path)
     return path.read_bytes()
 
@@ -83,9 +85,11 @@ def validate_stage(stage, extras):
                    '--inventory-dir', str(stage.repository / 'inventory'),
                    '--vault-password-file', str(stage.target('credentials/vault_pass')), 'validate']
         old.run_checked(command)
-        for name in extras:
-            if '/.manager/keys/' in name:
-                old.run_checked(['ssh-keygen', '-y', '-P', '', '-f', str(path_for(stage, name))])
+    for name in extras:
+        if '/.manager/keys/' in name or '/.manager/named_keys/' in name:
+            key_file = path_for(stage, name)
+            manager.private_read(key_file)
+            old.run_checked(['ssh-keygen', '-y', '-P', '', '-f', str(key_file)])
     if 'inventory/group_vars/all/host_credentials.yml' in extras:
         path = path_for(stage, 'inventory/group_vars/all/host_credentials.yml')
         if not path.read_bytes().startswith(b'$ANSIBLE_VAULT;'):

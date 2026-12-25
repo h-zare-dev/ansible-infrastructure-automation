@@ -18,6 +18,7 @@ import shutil
 import sys
 import tempfile
 import uuid
+import warnings
 
 try:
     import yaml
@@ -30,6 +31,9 @@ import inventory_ui as ui
 ROOT = Path(__file__).resolve().parents[1]
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}')
 GROUP = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,62}')
+KEY_NAME = re.compile(r'[a-z][a-z0-9_-]{0,62}')
+AUTH_MODES = ('shared_password', 'custom_password', 'ssh_key')
+NAMED_KEY_PREFIX = '{{ inventory_dir }}/.manager/named_keys/'
 LEGACY_GROUP = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}')
 SENSITIVE = re.compile(r'(password|passwd|(?:^|_)pass(?:$|_)|secret|token|api.?key|private.?key|vault_pass)', re.I)
 BECOME = "{{ (vault_host_credentials | default({})).get(server_id, {}).get('become_password', vault_ansible_become_pass | default('')) }}"
@@ -38,14 +42,17 @@ TRUST = {'ansible_host_key_checking': True, 'ansible_ssh_host_key_checking': Tru
          'ansible_ssh_common_args': '-o StrictHostKeyChecking=yes -o UserKnownHostsFile={{ (inventory_dir + "/.manager/known_hosts") | quote }} -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o CheckHostIP=no'}
 META = {'server_id', 'server_provider', 'server_country', 'server_location', 'server_kind', 'server_environment',
         'server_pool', 'server_maintenance_group', 'server_hardware', 'deployment_profile', 'performance_profile',
-        'controller_host_key', 'controller_trust_mode', 'controller_key_id', 'controller_login_private_key'}
+        'controller_host_key', 'controller_trust_mode', 'controller_key_id', 'controller_login_private_key',
+        'controller_key_name', 'controller_auth_mode'}
 AUTO_PREFIX = 'meta_'
 PROVIDERS = {'custom': ['root', 'ubuntu'], 'hetzner': ['root', 'ubuntu'], 'ovh': ['ubuntu', 'root'],
              'aws': ['ubuntu', 'root'], 'reycloud': ['root', 'ubuntu'], 'idhosting': ['root', 'ubuntu']}
-DEPLOYMENTS = {'custom': [], 'general_linux': ['common'], 'pasarguard_node': ['common', 'pasarguard_nodes'],
+DEPLOYMENTS = {'custom': [], 'general_linux': ['common'], 'pasarguard_node': ['common', 'pasarguard_nodes', 'abuse_protected'],
                'port_forward': ['common', 'port_forward_nodes'], 'iran_tunnel': ['common'], 'haproxy': ['common'],
                'monitoring': ['common']}
 PERFORMANCE = ['custom', 'balanced', 'high_throughput', 'tcp_endpoint', 'forwarding', 'tunnel']
+MAINTENANCE = ['default', 'batch_1', 'batch_2', 'manual']
+ENVIRONMENTS = ['production', 'development', 'staging', 'test']
 # ISO 3166-1 alpha-2 assignments (249 entries from the iso-codes dataset).
 # Embedded to avoid dependencies or network lookups on the controller.
 COUNTRY_CODES = frozenset("""
@@ -223,6 +230,17 @@ def validate(data):
         addresses.add(ep)
         if variables.get('controller_key_id'):
             require(variables['controller_key_id'] == sid and variables.get('controller_login_private_key') == '{{ inventory_dir }}/.manager/keys/' + sid, 'Managed key reference does not match server ID.')
+        if 'controller_auth_mode' in variables:
+            require(variables['controller_auth_mode'] in AUTH_MODES, 'Unknown authentication selection.')
+        if 'controller_key_name' in variables:
+            label = variables['controller_key_name']
+            require(isinstance(label, str) and KEY_NAME.fullmatch(label) and not variables.get('controller_key_id'),
+                    'Invalid named SSH key reference.')
+            expected = NAMED_KEY_PREFIX + label
+            require(variables.get('controller_auth_mode') == 'ssh_key'
+                    and variables.get('controller_login_private_key') == expected
+                    and variables.get('ansible_ssh_private_key_file') == expected,
+                    'Named SSH key reference does not match selected key.')
     for group, spec in data['groups'].items():
         require(LEGACY_GROUP.fullmatch(group) and group not in ('all', 'ungrouped') and group not in names, 'Invalid group name or host/group collision.')
         require(set(spec['hosts']) <= set(names) and set(spec['children']) <= set(data['groups']), 'Dangling inventory membership.')
@@ -345,6 +363,13 @@ def verify_pinned_effective(data, effective):
     require(set(data['hosts']) <= set(hv), 'Effective inventory does not include every managed host.')
     for name, v in data['hosts'].items():
         actual = hv[name]
+        if v.get('controller_key_name'):
+            expected = v['controller_login_private_key']
+            require(actual.get('controller_login_private_key') == expected
+                    and actual.get('ansible_ssh_private_key_file') == expected
+                    and actual.get('ansible_private_key_file', expected) == expected
+                    and actual.get('controller_auth_mode') == 'ssh_key',
+                    'Effective inventory overrides the selected named SSH key.')
         if not v.get('controller_host_key'):
             continue
         require(all(actual.get(k) == val for k, val in TRUST.items()), 'Inherited SSH settings override the verified trust policy.')
@@ -405,20 +430,88 @@ class Manager:
         self.known = self.state / 'known_hosts'
         self.credentials = self.directory / 'group_vars/all/host_credentials.yml'
         self.custom = self.state / 'profiles.yml'
+        self.keyring = self.state / 'named_keys'
+
+    def custom_profiles(self):
+        defaults = {'provider': {}, 'deployment': {}, 'performance': [], 'maintenance': [], 'environment': []}
+        if not self.custom.exists() and not self.custom.is_symlink():
+            return defaults
+        extra = yaml.safe_load(private_read(self.custom))
+        require(isinstance(extra, dict) and {'provider', 'deployment', 'performance'} <= set(extra)
+                and set(extra) <= set(defaults), 'Invalid custom profiles.')
+        extra = {**defaults, **extra}
+        require(isinstance(extra['provider'], dict) and isinstance(extra['deployment'], dict)
+                and all(isinstance(extra[k], list) for k in ('performance', 'maintenance', 'environment')),
+                'Invalid custom profiles.')
+        for name, users in extra['provider'].items():
+            require(isinstance(name, str) and GROUP.fullmatch(name) and isinstance(users, list)
+                    and all(isinstance(u, str) and NAME.fullmatch(u) for u in users), 'Invalid provider profile.')
+        for name, groups in extra['deployment'].items():
+            require(isinstance(name, str) and GROUP.fullmatch(name) and isinstance(groups, list)
+                    and all(isinstance(g, str) and GROUP.fullmatch(g) and g not in ('all', 'ungrouped')
+                            and not g.startswith(AUTO_PREFIX) for g in groups), 'Invalid deployment profile.')
+        for kind in ('performance', 'maintenance', 'environment'):
+            require(all(isinstance(value, str) and GROUP.fullmatch(value) for value in extra[kind]),
+                    'Invalid custom profile name.')
+        return extra
 
     def profiles(self):
-        if not self.custom.exists():
-            return {'provider': PROVIDERS, 'deployment': DEPLOYMENTS, 'performance': PERFORMANCE}
-        extra = yaml.safe_load(private_read(self.custom))
-        require(isinstance(extra, dict) and set(extra) == {'provider', 'deployment', 'performance'}, 'Invalid custom profiles.')
-        require(isinstance(extra['provider'], dict) and isinstance(extra['deployment'], dict) and isinstance(extra['performance'], list), 'Invalid custom profiles.')
-        for name, users in extra['provider'].items():
-            require(GROUP.fullmatch(name) and isinstance(users, list) and all(NAME.fullmatch(u) for u in users), 'Invalid provider profile.')
-        for name, groups in extra['deployment'].items():
-            require(GROUP.fullmatch(name) and isinstance(groups, list) and all(GROUP.fullmatch(g) for g in groups), 'Invalid deployment profile.')
-        require(all(GROUP.fullmatch(p) for p in extra['performance']), 'Invalid performance profile.')
+        extra = self.custom_profiles()
         return {'provider': {**PROVIDERS, **extra['provider']}, 'deployment': {**DEPLOYMENTS, **extra['deployment']},
-                'performance': sorted(set(PERFORMANCE + extra['performance']))}
+                'performance': list(dict.fromkeys(PERFORMANCE + extra['performance'])),
+                'maintenance': list(dict.fromkeys(MAINTENANCE + extra['maintenance'])),
+                'environment': list(dict.fromkeys(ENVIRONMENTS + extra['environment']))}
+
+    def named_keys(self):
+        if not self.keyring.exists() and not self.keyring.is_symlink():
+            return []
+        require(not self.keyring.is_symlink() and self.keyring.is_dir()
+                and self.keyring.stat().st_uid == os.geteuid()
+                and not self.keyring.stat().st_mode & 0o077, 'Named SSH key directory must be private.')
+        names = []
+        for path in sorted(self.keyring.iterdir()):
+            require(KEY_NAME.fullmatch(path.name), 'Unexpected named SSH key filename.')
+            private_read(path)
+            names.append(path.name)
+        return names
+
+    def register_named_key(self, terminal):
+        names = self.named_keys()
+        terminal.heading('Registered SSH login keys')
+        terminal.note('Shared controller key (existing SSH configuration) is always available.')
+        for i, name in enumerate(names, 1):
+            terminal.note(f'[{i}] {name}', 'white')
+        if not names:
+            terminal.note('No named keys imported yet.', 'dim')
+        def key_name(value):
+            if not value:
+                return None
+            name = value.lower()
+            require(KEY_NAME.fullmatch(name) and name not in names, 'Invalid or duplicate key name; use letters, numbers, _ or -.')
+            return name
+        name = field_input(terminal, 'Register key name (blank = back): ', key_name)
+        if name is None:
+            return
+
+        def read_key(value):
+            path = Path(value).expanduser()
+            blob = private_read(path)
+            try:
+                result = subprocess.run(['ssh-keygen', '-y', '-P', '', '-f', str(path)],
+                                        capture_output=True, timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                raise local.BackupError('Unable to verify private key with ssh-keygen.') from None
+            require(result.returncode == 0, 'Select an existing private SSH key usable without a passphrase.')
+            return blob
+
+        blob = field_input(terminal, 'Existing private SSH key file path: ', read_key)
+        if input('Store private copy under this name? type YES: ') != 'YES':
+            terminal.note('Key not registered.', 'yellow')
+            return
+        dest = self.keyring / name
+        require(not dest.exists() and not dest.is_symlink(), 'Named key already exists.')
+        local.atomic_bytes(dest, blob, 0o600)
+        terminal.note(f'Registered key: {name}. The original file is unchanged.', 'green')
 
     def check_source(self):
         local.require_regular(self.legacy)
@@ -431,9 +524,12 @@ class Manager:
         data = parse_inventory(self.managed)
         validate(data)
         require(private_read(self.known) == pins(data), 'Trust file differs from inventory. Review before continuing.')
+        registered = set(self.named_keys())
         for v in data['hosts'].values():
             if v.get('controller_key_id'):
                 private_read(self.state / 'keys' / v['controller_key_id'])
+            if v.get('controller_key_name'):
+                require(v['controller_key_name'] in registered, 'Selected named SSH key is missing.')
         return data
 
     def commit(self, data, revision):
@@ -448,6 +544,9 @@ class Manager:
             spec['hosts'].sort()
             spec['children'].sort()
         validate(data)
+        registered = set(self.named_keys())
+        require(all(not v.get('controller_key_name') or v['controller_key_name'] in registered
+                    for v in data['hosts'].values()), 'Selected named SSH key is missing.')
         blob = yaml_inventory(data)
         require(staged_parse(self.directory, blob, check_pins=True, vault_file=self.vault_file) == data, 'Generated inventory did not round-trip.')
         old_pins = private_read(self.known)
@@ -486,30 +585,129 @@ class Manager:
             return self.managed
         return self.legacy
 
-    def credential(self, data, name):
-        v = data['hosts'][name]
-        sid = v['server_id']
-        private_read(self.vault_file)
+    def credential_update(self, plan):
+        """Prepare encrypted changes only. None means no file update; None fields inherit."""
+        if plan is None:
+            return None
+        sid, overrides = plan
+        require(bool(re.fullmatch(r'[0-9a-f]{32}', sid)), 'Invalid credential entry ID.')
+        require(not self.credentials.parent.is_symlink() and not self.credentials.parent.parent.is_symlink(),
+                'Unsafe credentials directory.')
+        old_blob = None
         values = {}
-        if self.credentials.exists():
-            private_read(self.credentials)
-            proc = subprocess.run(['ansible-vault', 'view', '--vault-password-file', str(self.vault_file), str(self.credentials)], capture_output=True, timeout=30)
-            require(proc.returncode == 0, 'Unable to decrypt per-host credentials.')
-            values = yaml.safe_load(proc.stdout)['vault_host_credentials']
-        print('Per-server override only. If the shared Vault password/key is correct, cancel with Ctrl-C.')
-        password = getpass.getpass('Initial SSH password (blank = key-only, not inherited): ')
-        sudo = getpass.getpass('Sudo password (blank = no password): ')
-        require(not any('\x00' in x or '\n' in x for x in (password, sudo)), 'Invalid password.')
-        if input('Save encrypted credentials? type YES: ') != 'YES':
-            return
-        values[sid] = {'password': password, 'become_password': sudo}
-        # Encrypt via stdin; plaintext is never written to disk or placed in argv.
+        existed = self.credentials.exists() or self.credentials.is_symlink()
+        if existed:
+            old_blob = private_read(self.credentials)
+            require(old_blob.startswith(b'$ANSIBLE_VAULT;'), 'Per-server credentials must be encrypted.')
+            private_read(self.vault_file)
+            result = subprocess.run(['ansible-vault', 'view', '--vault-password-file', str(self.vault_file),
+                                     str(self.credentials)], capture_output=True, timeout=30)
+            require(result.returncode == 0, 'Unable to decrypt per-host credentials.')
+            try:
+                decoded = yaml.safe_load(result.stdout)
+            except yaml.YAMLError:
+                raise local.BackupError('Invalid encrypted credential data.') from None
+            require(isinstance(decoded, dict) and set(decoded) == {'vault_host_credentials'} and isinstance(decoded.get('vault_host_credentials'), dict),
+                    'Invalid encrypted credential data.')
+            values = decoded['vault_host_credentials']
+        previous = values.get(sid, {})
+        require(isinstance(previous, dict), 'Invalid server credential entry.')
+        entry = dict(previous)
+        for key, value in overrides.items():
+            if value is None:
+                entry.pop(key, None)
+            else:
+                entry[key] = value
+        if entry == previous:
+            return None
+        if entry:
+            values[sid] = entry
+        else:
+            values.pop(sid, None)
+        private_read(self.vault_file)
         cli = ['ansible-vault', 'encrypt', '--vault-password-file', str(self.vault_file), '--output', '-', '-']
         env = {k: val for k, val in os.environ.items() if not k.startswith('ANSIBLE_')}
-        result = subprocess.run(cli, input=yaml.safe_dump({'vault_host_credentials': values}).encode(), capture_output=True, env=env, timeout=30)
+        result = subprocess.run(cli, input=yaml.safe_dump({'vault_host_credentials': values}).encode(),
+                                capture_output=True, env=env, timeout=30)
         require(result.returncode == 0 and result.stdout.startswith(b'$ANSIBLE_VAULT;'), 'Vault encryption failed.')
-        local.atomic_bytes(self.credentials, result.stdout, 0o600)
-        print('Encrypted per-server credentials saved.')
+        return old_blob, result.stdout
+
+    def hidden_password(self, terminal, prompt):
+        while True:
+            # Never fall back to echoed input when no interactive TTY is available.
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter('error', getpass.GetPassWarning)
+                    value = getpass.getpass(prompt)
+            except getpass.GetPassWarning:
+                raise local.BackupError('A terminal with hidden input is required for credentials.') from None
+            if '\x00' not in value and '\n' not in value and '\r' not in value:
+                return value
+            terminal.note('Invalid password input. Try again.', 'red')
+
+    def clear_login_key(self, v):
+        for key in ('controller_key_id', 'controller_key_name', 'controller_login_private_key', 'ansible_ssh_private_key_file'):
+            v.pop(key, None)
+        if v.get('controller_trust_mode') == 'pinned' or v.get('controller_host_key'):
+            # Preserve the established official-key fallback in pinned mode.
+            v['ansible_ssh_private_key_file'] = '~/.ssh/ansible_ssh_key'
+
+    def authentication(self, data, name, terminal, *, new=False):
+        v = data['hosts'][name]
+        terminal.heading('SSH authentication')
+        terminal.note(' [1] Password (Enter for shared Vault default)', 'white')
+        terminal.note(' [2] SSH key (shared controller key or registered named key)', 'white')
+        if not new:
+            terminal.note(' [0] Keep existing authentication and credentials', 'white')
+        default = '1' if new else '0'
+        selection = field_input(terminal, f'Authentication method [{default}]: ',
+                                lambda value: form_choice(value or default, ('1', '2') if new else ('0', '1', '2'),
+                                                          'Choose a listed authentication method.'))
+        if selection == '0':
+            return None
+        if selection == '1':
+            password = self.hidden_password(terminal, 'SSH password (Enter = shared Vault default): ')
+            self.clear_login_key(v)
+            v['controller_auth_mode'] = 'custom_password' if password else 'shared_password'
+            overrides = {'password': password or None}
+        else:
+            labels = self.named_keys()
+            terminal.note(' [1] Shared controller key (existing configuration)', 'white')
+            for i, label in enumerate(labels, 2):
+                terminal.note(f' [{i}] {label}', 'white')
+            if not labels:
+                terminal.note('Register additional keys under SSH & credentials > Named SSH keys.', 'dim')
+            def key_choice(value):
+                value = value.strip()
+                if value in labels:
+                    return value
+                if value == '1' or not value:
+                    return None
+                if value.isascii() and value.isdigit() and len(value) < 10 and 2 <= int(value) <= len(labels) + 1:
+                    return labels[int(value) - 2]
+                raise local.BackupError('Choose a listed SSH key number or name.')
+            label = field_input(terminal, 'SSH login key [1]: ', key_choice)
+            self.clear_login_key(v)
+            if label:
+                private_read(self.keyring / label)
+                v['controller_key_name'] = label
+                v['controller_login_private_key'] = NAMED_KEY_PREFIX + label
+                v['ansible_ssh_private_key_file'] = v['controller_login_private_key']
+            v['controller_auth_mode'] = 'ssh_key'
+            overrides = {'password': ''}  # Existing Bootstrap contract: no password fallback.
+        if v.get('ansible_user') != 'root':
+            sudo_mode = field_input(terminal, 'Sudo credential [1=shared, 2=custom, 3=passwordless]: ',
+                                    lambda value: form_choice(value or '1', ('1', '2', '3'), 'Choose 1, 2 or 3.'))
+            if sudo_mode == '2':
+                while True:
+                    sudo = self.hidden_password(terminal, 'Sudo password: ')
+                    if sudo:
+                        break
+                    terminal.note('Enter a non-empty sudo password or cancel with Ctrl-C.', 'red')
+                overrides['become_password'] = sudo
+            else:
+                overrides['become_password'] = None if sudo_mode == '1' else ''
+        return v['server_id'], overrides
 
     def import_login_key(self, data, name):
         v = data['hosts'][name]
@@ -521,6 +719,8 @@ class Manager:
         key_id = v['server_id']
         dest = self.state / 'keys' / key_id
         require(not dest.exists() and not dest.is_symlink(), 'Key already imported for this server. Use a replacement server ID or explicit key maintenance.')
+        v.pop('controller_key_name', None)
+        v.pop('controller_auth_mode', None)
         v['controller_key_id'] = key_id
         v['controller_login_private_key'] = '{{ inventory_dir }}/.manager/keys/' + key_id
         v['ansible_ssh_private_key_file'] = v['controller_login_private_key']
@@ -541,7 +741,7 @@ class Manager:
         v.update(TRUST, controller_host_key=key, controller_trust_mode='pinned', ansible_become_password=BECOME)
         v.setdefault('ansible_ssh_private_key_file', '~/.ssh/ansible_ssh_key')
 
-    def edit(self, data, name, new=False, terminal=None):
+    def edit(self, data, name, new=False, terminal=None, replacing=False):
         terminal = terminal or ui.Terminal()
         v = data['hosts'][name]
 
@@ -581,34 +781,79 @@ class Manager:
         ask('ansible_user', 'SSH login user (blank preserves inheritance)', '', form_user)
         if v.get('ansible_user'):
             v['ansible_become'] = v['ansible_user'] != 'root'
-        terminal.note('No password or private key is requested here. Leave the shared controller key and Vault defaults '
-                      'in place unless this server needs an override. Use SSH & credentials for overrides; host key pinning verifies server identity.', 'dim')
-
-        terminal.heading('Server metadata')
+        plan = self.authentication(data, name, terminal, new=new)
+        terminal.heading('Server location')
         country = ask('server_country', 'Country ISO code (DE/FR/IR)', parser=form_country)
-        for key, prompt in [('server_location', 'Location'), ('server_kind', 'VPS/Dedicated (or custom label)'),
-                            ('server_hardware', 'Hardware description'), ('server_environment', 'Environment'),
-                            ('server_pool', 'Pool'), ('server_maintenance_group', 'Maintenance group')]:
-            ask(key, prompt)
-        terminal.heading('Deployment & performance')
-        choice = ui.pick_profile(terminal, 'Deployment profile', profiles['deployment'], v.get('deployment_profile', 'custom'))
+        ask('server_location', 'Location')
+        ask('server_kind', 'VPS/Dedicated (or custom label)')
+        environment = v.get('server_environment', '')
+        environments = list(dict.fromkeys(['', *profiles['environment'], environment]))
+        choice = ui.pick_profile(terminal, 'Environment', environments, environment)
         if choice is not None:
-            v['deployment_profile'] = choice
-        selected = v.get('deployment_profile', 'custom')
-        choice = ui.pick_profile(terminal, 'Performance profile', profiles['performance'], v.get('performance_profile', 'custom'))
-        if choice is not None:
-            v['performance_profile'] = choice
+            if choice:
+                v['server_environment'] = choice
+            else:
+                v.pop('server_environment', None)
+
+        # Keep existing labels even if they were entered before the profile library existed.
+        defaults = {'deployment': v.get('deployment_profile', 'custom'),
+                    'performance': v.get('performance_profile', 'custom'),
+                    'maintenance': v.get('server_maintenance_group', 'default' if new else '')}
+        choices = {'deployment': dict(profiles['deployment']),
+                   'performance': list(profiles['performance']),
+                   'maintenance': ['', *profiles['maintenance']]}
+        choices['deployment'].setdefault(defaults['deployment'], [])
+        for kind in ('performance', 'maintenance'):
+            if defaults[kind] not in choices[kind]:
+                choices[kind].append(defaults[kind])
+        terminal.heading('Deployment / performance / maintenance')
+        selections = ui.pick_profiles(terminal, choices, defaults)
+        for key, kind in (('deployment_profile', 'deployment'), ('performance_profile', 'performance'),
+                          ('server_maintenance_group', 'maintenance')):
+            if selections[kind]:
+                # Avoid adding an implicit custom/default field to an unchanged existing host.
+                if new or key in v or selections[kind] != defaults[kind]:
+                    v[key] = selections[kind]
+            else:
+                v.pop(key, None)
+        selected = selections['deployment']
         current = [g for g in memberships(data, name) if not g.startswith(AUTO_PREFIX)]
-        suggested = sorted(set(current) | set(profiles['deployment'][selected]))
+        recommended = choices['deployment'][selected]
+        # Never silently change an existing server's functional memberships.
+        suggested = sorted(set(recommended) if new and not replacing else set(current))
+        available = sorted(set(g for g in data['groups'] if not g.startswith(AUTO_PREFIX)) | set(recommended) | set(current))
         terminal.heading('Functional groups')
-        terminal.note('Existing groups: ' + ', '.join(g for g in sorted(data['groups']) if not g.startswith(AUTO_PREFIX)))
-        groups = field_input(terminal, 'Functional groups, comma separated [' + ','.join(suggested) + ']: ',
-                             lambda value: form_groups(value, data, suggested))
+        terminal.note('Deployment suggestions are advisory. Enter keeps the displayed defaults.', 'dim')
+        for i, g in enumerate(available, 1):
+            flags = (' (selected)' if g in suggested else '') + (' (profile suggestion)' if g in recommended else '')
+            terminal.note(f' [{i}] {g}{flags}', 'green' if g in suggested else 'white')
+        defaults_text = ','.join(str(available.index(g) + 1) for g in suggested) or 'none'
+        def select_groups(value):
+            if value == ':none':
+                return []
+            if not value:
+                return form_groups('', data, suggested)
+            names = []
+            for token in value.split(','):
+                token = token.strip()
+                require(bool(token), 'Enter comma-separated group numbers or names.')
+                if token.isascii() and token.isdigit():
+                    require(len(token) < 10 and 1 <= int(token) <= len(available), 'Unknown group number.')
+                    token = available[int(token) - 1]
+                names.append(form_group(token, data))
+            return sorted(set(names))
+        groups = field_input(terminal, f'Groups (numbers/names, :none = no groups) [{defaults_text}]: ', select_groups)
         set_groups(data, name, groups)
+        advanced = field_input(terminal, 'Advanced metadata (hardware, pool)? [y/N]: ',
+                               lambda value: form_choice(value.lower() or 'n', ('y', 'n'), 'Choose y or n.'))
+        if advanced == 'y':
+            ask('server_hardware', 'Hardware description')
+            ask('server_pool', 'Pool')
         if country == 'IR' or selected == 'iran_tunnel':
             v['iran_ip_block_enabled'] = False
         if new and 'ansible_host' not in v:
             v['ansible_host'] = name
+        return plan
 
     def menu(self):
         terminal = ui.Terminal()
@@ -743,18 +988,23 @@ class Manager:
             else:
                 terminal.note('Selection unchanged.', 'yellow')
             return
+        if option == 'named_keys':
+            self.register_named_key(terminal)
+            return
         if option == '11':
             ui.show_profiles(terminal, self.profiles())
             terminal.note(f'Custom profile file: {self.custom}')
-            kind = field_input(terminal, 'Create custom provider/deployment/performance (blank = back): ',
-                               lambda value: form_choice(value, ('', 'provider', 'deployment', 'performance'), 'Unknown profile type.'))
+            kind = field_input(terminal, 'Create profile or edit deployment (provider/deployment/performance/maintenance/environment; blank = back): ',
+                               lambda value: form_choice(value, ('', 'provider', 'deployment', 'performance', 'maintenance', 'environment'),
+                                                         'Choose a listed profile type.'))
             if kind:
                 def profile_name(value):
-                    require(GROUP.fullmatch(value) and value not in self.profiles()[kind], 'Invalid or duplicate profile name.')
+                    require(GROUP.fullmatch(value) and (kind == 'deployment' or value not in self.profiles()[kind]),
+                            'Invalid or duplicate profile name.')
                     return value
                 name = field_input(terminal, 'Profile name: ', profile_name)
-                extra = yaml.safe_load(private_read(self.custom)) if self.custom.exists() else {'provider': {}, 'deployment': {}, 'performance': []}
-                if kind == 'performance':
+                extra = self.custom_profiles()
+                if kind in ('performance', 'maintenance', 'environment'):
                     extra[kind].append(name)
                 else:
                     def profile_members(value):
@@ -763,15 +1013,21 @@ class Manager:
                             return [form_user(member) for member in members]
                         require(all(GROUP.fullmatch(member) and member not in ('all', 'ungrouped')
                                     and not member.startswith(AUTO_PREFIX) for member in members), 'Invalid or reserved profile group.')
-                        return members
+                        return sorted(set(members))
+                    if kind == 'deployment' and name in self.profiles()[kind]:
+                        terminal.note('Current suggestions: ' + ', '.join(self.profiles()[kind][name]), 'white')
                     extra[kind][name] = field_input(terminal, 'Comma-separated SSH usernames / functional groups: ', profile_members)
+                if input('Save profile changes? type YES: ') != 'YES':
+                    terminal.note('Profile unchanged.', 'yellow')
+                    return
                 local.atomic_bytes(self.custom, yaml.safe_dump(extra).encode(), 0o600)
-                terminal.note('Custom profile saved.', 'green')
+                terminal.note('Custom profile saved. Existing server memberships are unchanged.', 'green')
             return
         data = self.load()
         original = copy.deepcopy(data)
         override_moves = []
         new_key = None
+        credential_plan = None
         revision = digest(private_read(self.managed))
         if option == '9':
             require(all(v.get('controller_host_key') and v.get('controller_trust_mode') == 'pinned' for v in data['hosts'].values()), 'Pin every host before activation.')
@@ -830,11 +1086,11 @@ class Manager:
             if option == '3':
                 require(name not in data['hosts'], 'Server already exists.')
                 data['hosts'][name] = {'server_id': uuid.uuid4().hex}
-                self.edit(data, name, new=True, terminal=terminal)
+                credential_plan = self.edit(data, name, new=True, terminal=terminal)
             else:
                 require(name in data['hosts'], 'Unknown server.')
                 if option == '4':
-                    self.edit(data, name, terminal=terminal)
+                    credential_plan = self.edit(data, name, terminal=terminal)
                 elif option in ('5','6'):
                     overrides = self.directory / 'host_vars'
                     require(not overrides.is_symlink(), 'Unsafe host_vars directory.')
@@ -858,16 +1114,18 @@ class Manager:
                 elif option == '7':
                     self.pin(data, name)
                 elif option == '8':
-                    self.credential(data, name); return
+                    credential_plan = self.authentication(data, name, terminal)
+                    if credential_plan is None:
+                        return
                 elif option == '14':
                     new_key = self.import_login_key(data, name)
                 elif option == '15':
                     require(input('Replacement creates a new logical server ID; type REPLACE: ') == 'REPLACE', 'Replacement cancelled.')
                     v = data['hosts'][name]
                     v['server_id'] = uuid.uuid4().hex
-                    for key in ('controller_host_key', 'controller_key_id', 'controller_login_private_key', 'ansible_ssh_private_key_file'):
+                    for key in ('controller_host_key', 'controller_key_id', 'controller_key_name', 'controller_auth_mode', 'controller_login_private_key', 'ansible_ssh_private_key_file'):
                         v.pop(key, None)
-                    self.edit(data, name, terminal=terminal)
+                    credential_plan = self.edit(data, name, new=True, terminal=terminal, replacing=True)
         else:
             print('Unknown choice'); return
         if self.active.exists():
@@ -878,7 +1136,8 @@ class Manager:
         terminal.heading('Review candidate', f"{len(data['hosts'])} hosts / {len(data['groups'])} groups")
         # Show changed entries and full direct memberships, including removals.
         changed = sorted(n for n, v in data['hosts'].items()
-                         if v != original['hosts'].get(n) or memberships(data, n) != memberships(original, n))
+                         if v != original['hosts'].get(n) or memberships(data, n) != memberships(original, n)
+                         or (credential_plan and v['server_id'] == credential_plan[0]))
         removed = sorted(set(original['hosts']) - set(data['hosts']))
         ui.host_table(terminal, data, changed)
         for n in changed:
@@ -893,6 +1152,10 @@ class Manager:
         if input('Commit inventory change? type YES: ') == 'YES':
             if self.active.exists():
                 require(all(v.get('controller_host_key') for v in data['hosts'].values()), 'Deactivate managed selection before adding/readdressing an unpinned host.')
+            # Encryption is prepared before any inventory writes. Only ciphertext
+            # is staged and restored if the inventory transaction fails.
+            credential_change = self.credential_update(credential_plan)
+            wrote_credentials = False
             moved = []
             try:
                 for src, dest in override_moves:
@@ -902,8 +1165,16 @@ class Manager:
                     moved.append((src, dest))
                 if new_key:
                     local.atomic_bytes(new_key[0], new_key[1], 0o600)
+                if credential_change is not None:
+                    local.atomic_bytes(self.credentials, credential_change[1], 0o600)
+                    wrote_credentials = True
                 self.commit(data, revision)
             except BaseException:
+                if wrote_credentials:
+                    if credential_change[0] is None:
+                        self.credentials.unlink(missing_ok=True)
+                    else:
+                        local.atomic_bytes(self.credentials, credential_change[0], 0o600)
                 if new_key:
                     new_key[0].unlink(missing_ok=True)
                 for src, dest in reversed(moved):

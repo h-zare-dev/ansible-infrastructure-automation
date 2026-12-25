@@ -121,6 +121,15 @@ class WorkflowTests(unittest.TestCase):
         with mock.patch("builtins.input", side_effect=[public, im.fingerprint(public)]):
             manager.pin(candidate, "Canary")
         manager.commit(candidate, im.digest(manager.managed.read_bytes()))
+        # Register a distinct disposable login key and select it while retaining
+        # the independently verified synthetic host identity.
+        import inventory_ui as ui
+        login_key = self.root / "provider-fixture"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(login_key)], check=True)
+        with mock.patch("builtins.input", side_effect=["amazon", str(login_key), "YES"]), redirect_stdout(io.StringIO()):
+            manager.run_action("named_keys", ui.Terminal())
+        with mock.patch("builtins.input", side_effect=["Canary", "2", "2", "3", "YES"]), redirect_stdout(io.StringIO()):
+            manager.run_action("8", ui.Terminal())
         old.atomic_bytes(manager.active, b"managed\n", 0o600)
         with mock.patch.object(flow.Controller, "systemctl", return_value=(1, "disabled")):
             self.controller.setup({"password": FIXTURE_PASSWORD, "confirm": FIXTURE_PASSWORD,
@@ -129,12 +138,19 @@ class WorkflowTests(unittest.TestCase):
         manifest, payload = self.controller.inspect(archive, FIXTURE_PASSWORD)
         self.assertEqual(manifest["format"], 3)
         self.assertIn("inventory/.manager/known_hosts", payload)
+        self.assertIn("inventory/.manager/named_keys/amazon", payload)
+        self.assertIn("inventory/group_vars/all/host_credentials.yml", payload)
         recovered = flow.Controller(fixture(self.root / "managed-restored"))
         request = {"source": "local", "archive": str(archive), "password": FIXTURE_PASSWORD, "confirm": "RESTORE"}
         self.assertIn("Restore successful", recovered.verify_or_restore(request, restore=True))
         restored = im.Manager(recovered.paths.repository / "inventory", recovered.paths.target("credentials/vault_pass"))
         self.assertEqual(restored.managed.read_bytes(), manager.managed.read_bytes())
         self.assertEqual(restored.known.read_bytes(), manager.known.read_bytes())
+        self.assertEqual(restored.named_keys(), ["amazon"])
+        self.assertEqual((restored.keyring / "amazon").read_bytes(), login_key.read_bytes())
+        self.assertEqual((restored.keyring / "amazon").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(restored.credentials.read_bytes(), manager.credentials.read_bytes())
+        self.assertEqual(restored.load()["hosts"]["Canary"]["controller_key_name"], "amazon")
         self.assertEqual(restored.active_path(), restored.managed)
 
     def test_local_only_setup_and_timer_command(self):

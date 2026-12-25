@@ -115,19 +115,146 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(old.BackupError, 'verified pins'):
             self.manager.active_path()
 
-    def test_encrypted_credentials_no_plaintext_in_inventory(self):
+    def vault_fixture(self):
         password_file = self.root / 'vault-pass'
         old.atomic_bytes(password_file, b'fixture-vault-pass\n', 0o600)
         self.manager.vault_file = password_file
-        with mock.patch.object(im.getpass, 'getpass', side_effect=['fixture-ssh', 'fixture-sudo']), \
-             mock.patch('builtins.input', return_value='YES'):
-            self.manager.credential(self.candidate, 'node-01')
+        return password_file
+
+    def change_auth(self, answers, passwords=()):
+        with mock.patch('builtins.input', side_effect=answers), \
+             mock.patch.object(im.getpass, 'getpass', side_effect=passwords), redirect_stdout(io.StringIO()):
+            self.manager.run_action('8', ui.Terminal())
+
+    def read_credentials(self):
+        return im.yaml.safe_load(subprocess.check_output(
+            ['ansible-vault', 'view', '--vault-password-file', str(self.manager.vault_file),
+             str(self.manager.credentials)]))['vault_host_credentials']
+
+    def test_encrypted_credentials_no_plaintext_in_inventory(self):
+        self.vault_fixture()
+        self.change_auth(['node-01', '1', '2', 'YES'], ['fixture-ssh', 'fixture-sudo'])
         encrypted = self.manager.credentials.read_bytes()
         self.assertTrue(encrypted.startswith(b'$ANSIBLE_VAULT;'))
         self.assertNotIn(b'fixture-ssh', encrypted)
         self.assertNotIn(b'fixture-ssh', self.manager.managed.read_bytes())
-        value = subprocess.check_output(['ansible-vault','view','--vault-password-file',str(password_file),str(self.manager.credentials)])
-        self.assertIn(b'fixture-ssh', value)
+        host = self.manager.load()['hosts']['node-01']
+        self.assertEqual(host['controller_auth_mode'], 'custom_password')
+        self.assertEqual(self.read_credentials()[host['server_id']],
+                         {'password': 'fixture-ssh', 'become_password': 'fixture-sudo'})
+        self.change_auth(['node-01', '1', '', 'YES'], [''])
+        self.assertEqual(self.manager.load()['hosts']['node-01']['controller_auth_mode'], 'shared_password')
+        self.assertNotIn(host['server_id'], self.read_credentials())
+
+    def test_credential_rollback_and_cancel(self):
+        self.vault_fixture()
+        before = self.manager.managed.read_bytes()
+        self.change_auth(['node-01', '1', '', 'NO'], ['fixture-ssh'])
+        self.assertFalse(self.manager.credentials.exists())
+        with mock.patch.object(self.manager, 'commit', side_effect=old.BackupError('Injected failure')):
+            with self.assertRaisesRegex(old.BackupError, 'Injected failure'):
+                self.change_auth(['node-01', '1', '', 'YES'], ['fixture-ssh'])
+        self.assertFalse(self.manager.credentials.exists())
+        self.assertEqual(before, self.manager.managed.read_bytes())
+        self.change_auth(['node-01', '1', '', 'YES'], ['fixture-ssh'])
+        encrypted = self.manager.credentials.read_bytes()
+        before = self.manager.managed.read_bytes()
+        with mock.patch.object(self.manager, 'commit', side_effect=old.BackupError('Injected failure')):
+            with self.assertRaisesRegex(old.BackupError, 'Injected failure'):
+                self.change_auth(['node-01', '1', '', 'YES'], ['other-fixture'])
+        self.assertEqual(encrypted, self.manager.credentials.read_bytes())
+        self.assertEqual(before, self.manager.managed.read_bytes())
+
+    def test_named_keys_reused_and_validated_in_backup(self):
+        self.vault_fixture()
+        key = self.root / 'fixture-key'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True)
+        with mock.patch('builtins.input', side_effect=['Amazon', str(key), 'NO']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('named_keys', ui.Terminal())
+        self.assertEqual(self.manager.named_keys(), [])
+        with mock.patch('builtins.input', side_effect=['Amazon', str(key), 'YES']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('named_keys', ui.Terminal())
+        self.assertEqual(self.manager.named_keys(), ['amazon'])
+        saved = self.manager.keyring / 'amazon'
+        self.assertEqual(saved.read_bytes(), key.read_bytes())
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(saved.parent.stat().st_mode & 0o777, 0o700)
+        self.change_auth(['node-01', '2', '99', '2', '3', 'YES'])
+        self.change_auth(['node-02', '2', 'amazon', '3', 'YES'])
+        data = self.manager.load()
+        for name in ('node-01', 'node-02'):
+            v = data['hosts'][name]
+            self.assertEqual(v['controller_key_name'], 'amazon')
+            self.assertEqual(v['controller_auth_mode'], 'ssh_key')
+            self.assertEqual(v['ansible_ssh_private_key_file'], im.NAMED_KEY_PREFIX + 'amazon')
+            self.assertEqual(self.read_credentials()[v['server_id']]['password'], '')
+            self.assertNotIn('controller_host_key', v)
+        paths = old.Paths(repository=self.root)
+        relative = 'inventory/.manager/named_keys/amazon'
+        self.assertIn(relative, bundle.collect(paths))
+        self.assertEqual(bundle.read_extra(paths, relative), key.read_bytes())
+        self.assertFalse(bundle.allowed('inventory/.manager/named_keys/../amazon'))
+        self.assertFalse(bundle.allowed('inventory/.manager/named_keys/Amazon'))
+        self.change_auth(['node-01', '1', '', 'YES'], [''])
+        self.assertNotIn('controller_key_name', self.manager.load()['hosts']['node-01'])
+        self.assertEqual(self.manager.load()['hosts']['node-02']['controller_key_name'], 'amazon')
+        saved.unlink()
+        with self.assertRaisesRegex(old.BackupError, 'named SSH key is missing'):
+            self.manager.load()
+
+    def test_add_using_named_key_and_edit_preserves_auth(self):
+        self.vault_fixture()
+        key = self.root / 'fixture-key'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True)
+        with mock.patch('builtins.input', side_effect=['ovh', str(key), 'YES']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('named_keys', ui.Terminal())
+        # New server with an OVH login key, preset deployment/profiles, no manual
+        # secrets, default functional memberships, optional metadata skipped.
+        answers = ['new-server', '192.0.2.99', '', '3', 'ubuntu', '2', '2', '3',
+                   'DE', 'Frankfurt', 'VPS', '2', '3,11,16', '', '', 'YES']
+        with mock.patch('builtins.input', side_effect=answers), \
+             mock.patch.object(im.getpass, 'getpass', side_effect=AssertionError('Unexpected password prompt')), \
+             redirect_stdout(io.StringIO()):
+            self.manager.run_action('3', ui.Terminal())
+        data = self.manager.load()
+        v = data['hosts']['new-server']
+        self.assertEqual(v['controller_key_name'], 'ovh')
+        self.assertEqual([g for g in im.memberships(data, 'new-server') if not g.startswith(im.AUTO_PREFIX)], ['abuse_protected', 'common', 'pasarguard_nodes'])
+        self.assertEqual(v['performance_profile'], 'tcp_endpoint')
+        self.assertEqual(v['server_maintenance_group'], 'batch_1')
+        encrypted = self.manager.credentials.read_bytes()
+        answers = ['new-server', '', '', '', '', '', '', '', '', '', '', '', '', 'YES']
+        with mock.patch('builtins.input', side_effect=answers), \
+             mock.patch.object(im.getpass, 'getpass', side_effect=AssertionError('Unexpected password prompt')), \
+             redirect_stdout(io.StringIO()):
+            self.manager.run_action('4', ui.Terminal())
+        self.assertEqual(encrypted, self.manager.credentials.read_bytes())
+        self.assertEqual(self.manager.load()['hosts']['new-server']['controller_key_name'], 'ovh')
+
+    def test_named_key_effective_override_rejected(self):
+        self.vault_fixture()
+        key = self.root / 'fixture-key'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True)
+        with mock.patch('builtins.input', side_effect=['ovh', str(key), 'YES']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('named_keys', ui.Terminal())
+        before = self.manager.managed.read_bytes()
+        (self.directory / 'host_vars').mkdir()
+        (self.directory / 'host_vars/node-01.yml').write_text('ansible_private_key_file: /fixture/wrong-key\n')
+        with self.assertRaisesRegex(old.BackupError, 'overrides the selected named SSH key'):
+            self.change_auth(['node-01', '2', '2', '', 'YES'])
+        self.assertEqual(before, self.manager.managed.read_bytes())
+        self.assertFalse(self.manager.credentials.exists())
+
+    def test_profile_library_defaults_and_custom_override(self):
+        self.assertIn('abuse_protected', self.manager.profiles()['deployment']['pasarguard_node'])
+        self.assertNotIn('abuse_protected', self.manager.profiles()['deployment']['port_forward'])
+        old.atomic_bytes(self.manager.custom, b'provider: {}\ndeployment: {}\nperformance: []\n', 0o600)
+        self.assertIn('batch_1', self.manager.profiles()['maintenance'])
+        before = self.manager.managed.read_bytes()
+        with mock.patch('builtins.input', side_effect=['deployment', 'pasarguard_node', 'common,pasarguard_nodes', 'YES']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('11', ui.Terminal())
+        self.assertEqual(self.manager.profiles()['deployment']['pasarguard_node'], ['common', 'pasarguard_nodes'])
+        self.assertEqual(before, self.manager.managed.read_bytes())
 
     def test_menu_navigation_search_details_and_safe_exit(self):
         before = self.manager.managed.read_bytes()
@@ -169,25 +296,27 @@ class InventoryTests(unittest.TestCase):
             '999.999.999.999', 'http://example.test', '192.0.2.10',
             'abc', '65536', '', ':back', '192.0.2.99', '2222',
             '99', '2', 'root user', '',
+            '99', '1', '',
             '+49', 'ZZ', 'de', 'Frankfurt\x1b[2J', 'Frankfurt',
-            'VPS', '8 cores', 'lab', 'pool-1', 'weekend',
-            '99', '3', 'invalid', '3',
-            'meta_provider_aws', 'bad group', 'node-01', 'common,pasarguard_nodes',
-            'YES',
+            'VPS', '99', '5',
+            '99', '3,4', '3,10,16',
+            'meta_provider_aws', 'bad group', 'node-01', '2,3',
+            'y', '8 cores', 'pool-1', 'YES',
         ]
         out = io.StringIO()
         with mock.patch('builtins.input', side_effect=answers) as prompts, \
+             mock.patch.object(im.getpass, 'getpass', return_value=''), \
              mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
             self.manager.run_action('3', ui.Terminal())
         # Verify the same prompt is repeated immediately, not at form completion.
         asked = [call.args[0] for call in prompts.call_args_list]
         self.assertEqual(len(asked), len(answers))
         for first, last in ((0, 2), (3, 5), (6, 9), (12, 13), (14, 15),
-                            (16, 18), (19, 20), (26, 27), (28, 29), (30, 33)):
+                            (16, 17), (19, 21), (22, 23), (25, 26), (27, 29), (30, 33)):
             self.assertEqual(len(set(asked[first:last + 1])), 1, asked[first:last + 1])
         self.assertIn('Invalid country', out.getvalue())
         self.assertIn('SSH endpoint already belongs', out.getvalue())
-        self.assertIn('No password or private key is requested here', out.getvalue())
+        self.assertIn('SSH authentication', out.getvalue())
         self.assertNotEqual(self.manager.managed.read_bytes(), before)
         result = self.manager.load()
         host = result['hosts']['lab-new']
@@ -198,6 +327,9 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(host['server_provider'], 'hetzner')
         self.assertEqual(host['deployment_profile'], 'pasarguard_node')
         self.assertEqual(host['performance_profile'], 'high_throughput')
+        self.assertEqual(host['server_environment'], 'test')
+        self.assertEqual(host['server_maintenance_group'], 'batch_1')
+        self.assertEqual(host['controller_auth_mode'], 'shared_password')
         self.assertNotIn('ansible_user', host)
         self.assertNotIn('ansible_password', host)
         self.assertNotIn('ansible_ssh_private_key_file', host)
@@ -206,7 +338,8 @@ class InventoryTests(unittest.TestCase):
 
     def test_cancel_during_retry_does_not_save_partial_entry(self):
         before = self.manager.managed.read_bytes()
-        with mock.patch('builtins.input', side_effect=['lab-new', '192.0.2.99', '', '2', '', '+49', KeyboardInterrupt]), \
+        with mock.patch('builtins.input', side_effect=['lab-new', '192.0.2.99', '', '2', '', '1', '', '+49', KeyboardInterrupt]), \
+             mock.patch.object(im.getpass, 'getpass', return_value='fixture-secret'), \
              mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(io.StringIO()):
             with self.assertRaises(KeyboardInterrupt):
                 self.manager.run_action('3', ui.Terminal())
@@ -215,8 +348,8 @@ class InventoryTests(unittest.TestCase):
 
     def test_edit_retry_retains_existing_connection_and_identity(self):
         before = self.manager.load()
-        answers = ['9999', 'node-01', 'bad host', '', '65536', '', '99', '', '', '+49', 'FR',
-                   '', '', '', '', '', '', '', '', '', 'YES']
+        answers = ['9999', 'node-01', 'bad host', '', '65536', '', '99', '', '', '', '+49', 'FR',
+                   '', '', '', '', '', '', 'YES']
         with mock.patch('builtins.input', side_effect=answers), \
              mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(io.StringIO()):
             self.manager.run_action('4', ui.Terminal())
