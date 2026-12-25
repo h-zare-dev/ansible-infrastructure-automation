@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import subprocess
 import shutil
+import stat
 import sys
 import tempfile
 import uuid
@@ -33,6 +34,7 @@ NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}')
 GROUP = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,62}')
 KEY_NAME = re.compile(r'[a-z][a-z0-9_-]{0,62}')
 AUTH_MODES = ('shared_password', 'custom_password', 'ssh_key')
+HOST_KEY_TYPES = ('ssh-ed25519', 'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521', 'ssh-rsa')
 NAMED_KEY_PREFIX = '{{ inventory_dir }}/.manager/named_keys/'
 LEGACY_GROUP = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}')
 SENSITIVE = re.compile(r'(password|passwd|(?:^|_)pass(?:$|_)|secret|token|api.?key|private.?key|vault_pass)', re.I)
@@ -380,11 +382,102 @@ def verify_pinned_effective(data, effective):
 
 def fingerprint(key):
     parts = key.split()
-    require(len(parts) == 2 and parts[0] in ('ssh-ed25519', 'ssh-rsa', 'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521')
+    require(len(parts) == 2 and parts[0] in HOST_KEY_TYPES
             and re.fullmatch(r'[A-Za-z0-9+/]+={0,2}', parts[1]), 'Enter public host key type and base64 only.')
-    r = subprocess.run(['ssh-keygen', '-lf', '-'], input=key + '\n', capture_output=True, text=True, timeout=5)
+    r = subprocess.run(['ssh-keygen', '-E', 'sha256', '-lf', '-'], input=key + '\n', capture_output=True, text=True, timeout=5)
     require(r.returncode == 0 and len(r.stdout.split()) >= 2, 'Invalid public host key.')
     return r.stdout.split()[1]
+
+
+def host_key_record(line):
+    """Parse only the public fields of one known_hosts record."""
+    fields = line.split()
+    marker = fields.pop(0) if fields and fields[0].startswith('@') else ''
+    require(marker in ('', '@revoked', '@cert-authority') and len(fields) >= 3
+            and re.fullmatch(r'[A-Za-z0-9@_.+-]+', fields[1])
+            and re.fullmatch(r'[A-Za-z0-9+/]+={0,2}', fields[2]),
+            'Invalid known_hosts record. Use a public host-key file, not a login key.')
+    return marker, fields[0], fields[1] + ' ' + fields[2]
+
+
+def verified_host_source(path):
+    """Read an explicitly selected public source once; never trust it implicitly."""
+    # Open a stable descriptor: reject symlinks, non-regular files (including
+    # FIFOs), hard links and writable-by-others sources before reading.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise local.BackupError('Unable to open a regular verified public host-key file.') from None
+    with os.fdopen(fd, 'rb') as stream:
+        st = os.fstat(stream.fileno())
+        require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size <= local.MAX_FILE,
+                'Verified source must be a regular, bounded, non-hard-linked file.')
+        require(st.st_uid in (0, os.geteuid()) and not st.st_mode & 0o022,
+                'Verified source must be operator/root-owned and not group/world writable.')
+        blob = stream.read(local.MAX_FILE + 1)
+    try:
+        content = blob.decode('utf-8')
+    except UnicodeError:
+        raise local.BackupError('Expected a UTF-8 OpenSSH known_hosts file.') from None
+    require(len(blob) <= local.MAX_FILE and '\x00' not in content,
+            'Invalid or oversized public host-key file.')
+    records = [host_key_record(line) for line in content.splitlines()
+               if line.strip() and not line.lstrip().startswith('#')]
+    require(records, 'No public host-key records found.')
+    revoked = {key for marker, _, key in records if marker == '@revoked'}
+    return blob, revoked
+
+
+def source_host_keys(snapshot, target, revoked):
+    """Use OpenSSH's local lookup for exact and hashed endpoints, never scan the network."""
+    try:
+        result = subprocess.run(['ssh-keygen', '-F', target, '-f', str(snapshot)],
+                                capture_output=True, text=True, timeout=10)
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        raise local.BackupError('Local known_hosts lookup failed.') from None
+    require(result.returncode in (0, 1) and not result.stderr,
+            'OpenSSH could not reliably read the verified source.')
+    keys = set()
+    for line in result.stdout.splitlines():
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        marker, hosts, key = host_key_record(line)
+        require(marker != '@revoked' and key not in revoked,
+                'Revoked key matches this endpoint.')
+        require(not marker, 'Certificate-authority records require manual review.')
+        require(not any(c in hosts for c in '*?!'), 'Wildcard/negated host pattern requires manual review.')
+        require(hosts.startswith('|1|') or target.casefold() in
+                {host.casefold() for host in hosts.split(',')},
+                'Source record does not bind the exact endpoint.')
+        require(key.split()[0] in HOST_KEY_TYPES, 'Unsupported public host key type.')
+        fingerprint(key)
+        keys.add(key)
+    require(len({key.split()[0] for key in keys}) == len(keys),
+            'Conflicting keys of the same type; verify the current key independently.')
+    return sorted(keys, key=lambda key: HOST_KEY_TYPES.index(key.split()[0]))
+
+
+def bind_verified_pin(variables, name, resolved, key, *, check_effective=False):
+    """Prepare a pinned host only after its public identity was independently verified."""
+    v = copy.deepcopy(variables)
+    effective_address = resolved.get('ansible_host', name)
+    effective_port = form_port(str(resolved.get('ansible_port', 22)))
+    # An interactive single pin may target a newly added or readdressed
+    # candidate that has not been committed yet. A bulk import always uses
+    # the current effective endpoint and must reject precedence conflicts.
+    address = v.get('ansible_host', effective_address)
+    port = form_port(str(v.get('ansible_port', effective_port)))
+    endpoint(address, port)
+    if check_effective:
+        require(address == effective_address and port == effective_port,
+                'Effective endpoint differs from inventory. Review host overrides.')
+    v.setdefault('ansible_host', address)
+    v.setdefault('ansible_port', port)
+    for k, val in TRUST.items():
+        require(k not in v or v[k] == val, 'Conflicting SSH options. Review inherited/host overrides first.')
+    v.update(TRUST, controller_host_key=key, controller_trust_mode='pinned', ansible_become_password=BECOME)
+    v.setdefault('ansible_ssh_private_key_file', '~/.ssh/ansible_ssh_key')
+    return v
 
 
 def pins(data):
@@ -728,18 +821,112 @@ class Manager:
 
     def pin(self, data, name):
         v = data['hosts'][name]
-        # Fingerprints bind to the endpoint, including inherited connection vars.
         resolved = effective_inventory(self.managed, self.vault_file).get('_meta', {}).get('hostvars', {}).get(name, {})
-        v.setdefault('ansible_host', resolved.get('ansible_host', name))
-        v.setdefault('ansible_port', int(resolved.get('ansible_port', 22)))
+        print('Host key = server identity, NOT your Ansible SSH login key.')
+        print('Run these read-only commands in the trusted provider console of this server:')
+        print("  awk '{print $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub")
+        print('  ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub')
+        print('Paste the first output here and the SHA256 fingerprint at the next prompt.')
         key = input('Verified server public host key (type and base64): ').strip()
         actual = fingerprint(key)
         print('Calculated fingerprint:', actual)
         require(input('Fingerprint from independent provider console: ').strip() == actual, 'Fingerprint did not match; unchanged.')
-        for k, val in TRUST.items():
-            require(k not in v or v[k] == val, 'Conflicting SSH options. Review inherited/host overrides first.')
-        v.update(TRUST, controller_host_key=key, controller_trust_mode='pinned', ansible_become_password=BECOME)
-        v.setdefault('ansible_ssh_private_key_file', '~/.ssh/ansible_ssh_key')
+        data['hosts'][name] = bind_verified_pin(v, name, resolved, key)
+
+    def pin_status(self, data, terminal):
+        rows = []
+        pinned = 0
+        for i, (name, v) in enumerate(sorted(data['hosts'].items()), 1):
+            trust = ui.trust_label(v)
+            pinned += trust == 'PINNED'
+            rows.append((i, name, v.get('ansible_host', name), v.get('ansible_port', 22),
+                         trust, fingerprint(v['controller_host_key']) if trust == 'PINNED' else '—'))
+        terminal.heading('Host identity status', f'{pinned}/{len(rows)} pinned; {len(rows) - pinned} remaining')
+        terminal.table(('#', 'Server', 'Address', 'Port', 'Trust', 'SHA256 fingerprint'),
+                       rows, width=terminal.table_width)
+        terminal.note('These are local stored pins, not live connection checks. Activation requires a verified pin for every host.')
+
+    def bulk_pin(self, data, revision, terminal):
+        terminal.heading('Bulk import verified host keys')
+        terminal.note('Use only a public OpenSSH known_hosts file whose entries you independently verified '
+                      'against provider consoles or another trusted provisioning source.', 'yellow')
+        terminal.note('Legacy Ansible disables host-key checking. An old known_hosts file or an '
+                      'unauthenticated ssh-keyscan is NOT sufficient proof of trust.', 'yellow')
+        choice = input('Verified known_hosts file path (blank = back): ').strip()
+        if not choice:
+            return
+        source = Path(choice).expanduser()
+        blob, revoked = verified_host_source(source)
+        resolved = effective_inventory(self.managed, self.vault_file).get('_meta', {}).get('hostvars', {})
+        require(set(data['hosts']) <= set(resolved), 'Unable to resolve every server endpoint.')
+        targets = {}
+        # Resolve all endpoints first. Never pin two logical servers with an ambiguous effective address.
+        for name in data['hosts']:
+            actual = resolved[name]
+            address = actual.get('ansible_host', name)
+            port = form_port(str(actual.get('ansible_port', 22)))
+            targets[name] = (address, port, endpoint(address, port))
+        counts = {}
+        for address, port, _ in targets.values():
+            identity = (normalized_address(address), port)
+            counts[identity] = counts.get(identity, 0) + 1
+        pending = {}
+        rows = []
+        pinned_conflict = False
+        with tempfile.TemporaryDirectory(prefix='verified-host-keys-') as tmp:
+            snapshot = Path(tmp) / 'known_hosts'
+            local.atomic_bytes(snapshot, blob, 0o600)
+            for i, (name, v) in enumerate(sorted(data['hosts'].items()), 1):
+                address, port, target = targets[name]
+                status, detail, fp = 'MISSING', 'No exact verified record', '—'
+                prior_key = v.get('controller_host_key')
+                prior_pinned = ui.trust_label(v) == 'PINNED'
+                try:
+                    require(counts[(normalized_address(address), port)] == 1,
+                            'Multiple servers resolve to the same endpoint.')
+                    if prior_pinned:
+                        verify_pinned_effective({'hosts': {name: v}},
+                                                {'_meta': {'hostvars': {name: resolved[name]}}})
+                    keys = source_host_keys(snapshot, target, revoked)
+                    if prior_pinned:
+                        require(not keys or prior_key in keys,
+                                'Verified source differs from existing pin; never replace automatically.')
+                        require(prior_key not in revoked, 'Existing pinned key is marked revoked in the source.')
+                        status, detail, fp = 'PINNED', 'Existing pin unchanged', fingerprint(prior_key)
+                    elif prior_key:
+                        raise local.BackupError('Existing unverified host-key record requires manual review.')
+                    elif keys:
+                        key = keys[0]  # Prefer Ed25519, then supported ECDSA/RSA; same-type conflicts are rejected.
+                        pending[name] = bind_verified_pin(v, name, resolved[name], key, check_effective=True)
+                        status, detail, fp = 'READY', key.split()[0], fingerprint(key)
+                except local.BackupError as exc:
+                    pending.pop(name, None)
+                    status, detail = 'REVIEW', str(exc)
+                    if prior_pinned:
+                        pinned_conflict = True
+                rows.append((i, name, address, port, status, fp, detail))
+        terminal.heading('Review bulk host-key import',
+                         f'{len(pending)} ready / {sum(r[4] == "PINNED" for r in rows)} already pinned / '
+                         f'{sum(r[4] in ("MISSING", "REVIEW") for r in rows)} missing or need review')
+        terminal.table(('#', 'Server', 'Address', 'Port', 'Status', 'SHA256 fingerprint', 'Reason'),
+                       rows, width=terminal.table_width)
+        require(not pinned_conflict, 'Existing pin conflict: no changes saved. Independently review the affected server first.')
+        if not pending:
+            terminal.note('No new verified host keys to import.', 'yellow')
+            return
+        terminal.note('Only READY servers will change. Confirm that ALL proposed keys were independently '
+                      'verified; the manager cannot establish that provenance for you.', 'yellow')
+        if input('Type TRUST VERIFIED KEYS to commit this batch: ').strip() != 'TRUST VERIFIED KEYS':
+            terminal.note('Bulk import cancelled; inventory unchanged.', 'yellow')
+            return
+        data['hosts'].update(pending)
+        require(not self.active.exists() or all(ui.trust_label(v) == 'PINNED' for v in data['hosts'].values()),
+                'Active managed inventory must retain a verified pin for every host.')
+        self.check_source()
+        self.commit(data, revision)
+        pinned = sum(ui.trust_label(v) == 'PINNED' for v in data['hosts'].values())
+        terminal.note(f'Imported {len(pending)} verified pins; {pinned}/{len(data["hosts"])} pinned. '
+                      'Inventory selection unchanged.', 'green')
 
     def edit(self, data, name, new=False, terminal=None, replacing=False):
         terminal = terminal or ui.Terminal()
@@ -1029,8 +1216,16 @@ class Manager:
         new_key = None
         credential_plan = None
         revision = digest(private_read(self.managed))
+        if option == 'pin_status':
+            self.pin_status(data, terminal)
+            return
+        if option == 'bulk_pin':
+            self.bulk_pin(data, revision, terminal)
+            return
         if option == '9':
-            require(all(v.get('controller_host_key') and v.get('controller_trust_mode') == 'pinned' for v in data['hosts'].values()), 'Pin every host before activation.')
+            pending = sum(ui.trust_label(v) != 'PINNED' for v in data['hosts'].values())
+            require(not pending, f'Pin every host before activation. {pending} of {len(data["hosts"])} '
+                    'servers are unpinned. Use SSH & credentials > Pin SSH host key or Bulk import verified host keys.')
             require(staged_parse(self.directory, private_read(self.managed), check_pins=True, vault_file=self.vault_file) == data, 'Inventory validation failed.')
             if input('Use managed inventory? type ACTIVATE: ') == 'ACTIVATE':
                 local.atomic_bytes(self.active, b'managed\n', 0o600)

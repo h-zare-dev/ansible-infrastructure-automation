@@ -71,6 +71,8 @@ PAGES = {
         ('2', 'Server authentication', 'Select password or SSH key for an existing server', 'yellow', '8'),
         ('3', 'Import per-host key (legacy)', 'Keep the previous per-server key workflow', 'yellow', '14'),
         ('4', 'Named SSH keys', 'List and register reusable SSH login keys', 'green', 'named_keys'),
+        ('5', 'Bulk import verified host keys', 'Preview and pin from an independently verified file', 'green', 'bulk_pin'),
+        ('6', 'Pin status', 'Show pinned and remaining server identities', 'cyan', 'pin_status'),
     ],
     'Import & migration': [
         ('1', 'Import classic INI', 'Create a staged YAML inventory', 'green', '2'),
@@ -104,6 +106,11 @@ class Terminal:
     def width(self):
         return max(28, min(110, shutil.get_terminal_size((86, 24)).columns - 2))
 
+    @property
+    def table_width(self):
+        # Keep menus compact but use the full screen for operational tables.
+        return max(self.width, shutil.get_terminal_size((self.width + 2, 24)).columns - 2) if self.interactive else self.width
+
     def paint(self, value, color):
         value = safe(value)
         if self.screen_enabled and 'NO_COLOR' not in os.environ:
@@ -122,8 +129,8 @@ class Terminal:
             self.note(description)
         print(self.paint('─' * self.width, 'dim'))
 
-    def note(self, message, color='dim'):
-        for line in textwrap.wrap(safe(message), self.width) or ['']:
+    def note(self, message, color='dim', *, width=None):
+        for line in textwrap.wrap(safe(message), width or self.width) or ['']:
             print(self.paint(line, color))
 
     def page(self, title, version, description=''):
@@ -177,25 +184,44 @@ class Terminal:
         if self.interactive:
             input('\n' + self.paint('Press Enter to continue...', 'dim'))
 
-    def table(self, headers, rows):
+    def table(self, headers, rows, *, width=None, row_notes=None):
         """Use aligned columns when possible; stack on narrow terminals."""
+        width = width or self.width
         rows = [tuple(safe(cell) for cell in row) for row in rows]
         if not rows:
             self.note('No matching entries.', 'yellow')
             return
-        widths = [max(len(label), *(len(row[i]) for row in rows)) for i, label in enumerate(headers)]
-        if sum(widths) + 2 * (len(widths) - 1) <= self.width:
+        widths = column_widths(headers, rows)
+        aligned = table_size(widths) <= width
+        if aligned:
             line = '  '.join(label.ljust(widths[i]) for i, label in enumerate(headers))
             print(self.paint(line, 'yellow'))
             print(self.paint('─' * len(line), 'dim'))
-            for row in rows:
+        def detail(message):
+            for line in textwrap.wrap(safe(message), width, initial_indent='    ',
+                                      subsequent_indent='    ', break_on_hyphens=False):
+                print(self.paint(line, 'white'))
+
+        for index, row in enumerate(rows):
+            if aligned:
                 print('  '.join(value.ljust(widths[i]) for i, value in enumerate(row)).rstrip())
-        else:
-            for row in rows:
-                self.note(f'{row[0]}  {row[1]}', 'cyan')
+            else:
+                self.note(f'{row[0]}  {row[1]}', 'cyan', width=width)
                 for label, value in zip(headers[2:], row[2:]):
-                    self.note(f'    {label}: {value}', 'white')
+                    detail(f'{label}: {value}')
+            if row_notes is not None:
+                for note in row_notes[index]:
+                    detail(note)
+            if not aligned or row_notes is not None:
                 print()
+
+
+def column_widths(headers, rows):
+    return [max(len(label), *(len(safe(row[i])) for row in rows)) for i, label in enumerate(headers)]
+
+
+def table_size(widths):
+    return sum(widths) + 2 * (len(widths) - 1)
 
 
 # Only explicitly selected non-secret inventory metadata can appear in the UI.
@@ -240,28 +266,54 @@ def host_details(data, name):
 
 def matching_hosts(data, term=''):
     return [name for name in sorted(data['hosts']) if term.casefold() in
-            ' '.join(safe(value) for _, value in host_details(data, name)).casefold()]
+            (' '.join(safe(value) for _, value in host_details(data, name)) + ' ' +
+             ' '.join(functional_groups(data, name))).casefold()]
+
+
+def functional_groups(data, name):
+    """Include parent memberships because they also target hosts in playbooks."""
+    members = set(direct_groups(data, name))
+    while True:
+        parents = {g for g, spec in data['groups'].items()
+                   if members.intersection(spec['children'])}
+        if parents <= members:
+            return sorted(g for g in members if not g.startswith('meta_'))
+        members.update(parents)
 
 
 def host_table(ui, data, names):
+    headers = ('#', 'Server', 'Address', 'Port', 'Provider', 'CC', 'Kind',
+               'Deployment', 'Performance', 'Maintenance', 'Groups', 'Hardware',
+               'Environment', 'Location', 'Pool', 'Trust')
     rows = []
     for i, name in enumerate(names, 1):
         v = data['hosts'][name]
-        address = str(v.get('ansible_host', name))
-        port = str(v.get('ansible_port', 22))
-        endpoint = f'[{address}]:{port}' if ':' in address else f'{address}:{port}'
-        groups = ', '.join(g for g in direct_groups(data, name) if not g.startswith('meta_')) or '—'
-        rows.append((i, name, endpoint, v.get('server_provider', '—'), v.get('server_country', '—'),
-                     v.get('ansible_user', 'inherit'), trust_label(v), groups))
-    # Keep essential columns aligned when group names are long. Group details
-    # are available on the detail page and do not widen the compact table.
-    headers = ('#', 'Server', 'Address / port', 'Provider', 'CC', 'SSH user', 'Trust', 'Groups')
-    if rows and sum(max(len(h), *(len(safe(r[i])) for r in rows)) for i, h in enumerate(headers)) + 14 > ui.width:
-        if sum(max(len(headers[i]), *(len(safe(r[i])) for r in rows)) for i in range(7)) + 12 <= ui.width:
-            ui.table(headers[:7], [r[:7] for r in rows])
-            ui.note('Select a server for its complete metadata and groups.')
-            return
-    ui.table(headers, rows)
+
+        def metadata(key):
+            return v.get(key) or '—'
+
+        rows.append((i, name, v.get('ansible_host', name), v.get('ansible_port', 22),
+                     metadata('server_provider'), metadata('server_country'), metadata('server_kind'),
+                     metadata('deployment_profile'), metadata('performance_profile'),
+                     metadata('server_maintenance_group'), ', '.join(functional_groups(data, name)) or '—',
+                     metadata('server_hardware'), metadata('server_environment'), metadata('server_location'),
+                     metadata('server_pool'), trust_label(v)))
+
+    width = ui.table_width
+    if not rows or table_size(column_widths(headers, rows)) <= width:
+        ui.table(headers, rows, width=width)
+        return
+
+    # A narrow screen must not silently hide the most useful metadata. Keep
+    # address and port in separate compact columns and show remaining values
+    # beneath the same server number; the table stacks only if even that is
+    # too wide. No value is elided or truncated, including IPv6 addresses.
+    core = (0, 1, 2, 3, 4, 5, 6, 15)
+    metadata_lines = ((7, 8, 9), (10,), (11, 12, 13, 14))
+    notes = [[' | '.join(f'{headers[i]}: {safe(row[i])}' for i in line)
+              for line in metadata_lines] for row in rows]
+    ui.table(tuple(headers[i] for i in core),
+             [tuple(row[i] for i in core) for row in rows], width=width, row_notes=notes)
 
 
 def select_host(ui, data, *, multiple=False):

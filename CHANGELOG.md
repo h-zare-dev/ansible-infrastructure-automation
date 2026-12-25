@@ -8,6 +8,13 @@ The project follows Semantic Versioning for published releases.
 
 ### Added
 
+- Bulk import independently verified public SSH host keys from a selected
+  OpenSSH known_hosts file and view per-server pin status. Match exact
+  endpoints (including hashed names and custom ports), report missing,
+  conflicting, revoked or unsupported records, preview fingerprints and
+  commit eligible pins together only after explicit trust confirmation.
+  Preserve existing pins and require review of existing-pin conflicts.
+
 - Choose shared or per-server Vault password versus reusable SSH login key during
   Add/Edit/Replace, with explicit sudo credential selection and encrypted
   transactional updates. Register named private keys once and use them across
@@ -19,6 +26,10 @@ The project follows Semantic Versioning for published releases.
 
 ### Changed
 
+- Show operational metadata and functional group memberships (including parent
+  groups) in the server list, with separate copy-ready IP/DNS and SSH port columns.
+  Use the available terminal width and retain every field on narrower screens.
+  Clarify the host-key verification prompts without altering the trust policy.
 - Redesign the interactive Inventory Manager with a controller dashboard,
   project/Ansible versions, colored hierarchical menus, searchable server
   tables, details, numbered selections and contextual workflow help. Existing
