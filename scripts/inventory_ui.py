@@ -63,13 +63,14 @@ PAGES = {
     ],
     'Groups & profiles': [
         ('1', 'Browse groups', 'Direct members, child groups and metadata groups', 'cyan', 'groups'),
-        ('2', 'Manage profiles', 'Provider, deployment and performance', 'green', '11'),
+        ('2', 'Manage profiles', 'Provider, deployment, performance, maintenance and environment', 'green', '11'),
         ('3', 'Bulk group membership', 'Add or remove multiple servers from a group', 'yellow', '13'),
     ],
     'SSH & credentials': [
         ('1', 'Pin SSH host key', 'Verify identity against the provider console', 'green', '7'),
-        ('2', 'Encrypted credentials', 'Override shared SSH/sudo passwords in Vault', 'yellow', '8'),
-        ('3', 'Import SSH login key', 'Override the shared login key', 'yellow', '14'),
+        ('2', 'Server authentication', 'Select password or SSH key for an existing server', 'yellow', '8'),
+        ('3', 'Import per-host key (legacy)', 'Keep the previous per-server key workflow', 'yellow', '14'),
+        ('4', 'Named SSH keys', 'List and register reusable SSH login keys', 'green', 'named_keys'),
     ],
     'Import & migration': [
         ('1', 'Import classic INI', 'Create a staged YAML inventory', 'green', '2'),
@@ -214,10 +215,24 @@ def trust_label(variables):
     return 'PINNED' if variables.get('controller_host_key') and variables.get('controller_trust_mode') == 'pinned' else 'UNPINNED'
 
 
+def auth_label(v):
+    mode = v.get('controller_auth_mode')
+    if mode == 'ssh_key':
+        return 'SSH key: ' + v.get('controller_key_name', 'shared controller key')
+    if mode == 'shared_password':
+        return 'Password: shared Vault default'
+    if mode == 'custom_password':
+        return 'Password: encrypted server override'
+    if v.get('controller_key_id'):
+        return 'Existing per-server SSH key'
+    return 'Existing / inherited'
+
+
 def host_details(data, name):
     v = data['hosts'][name]
     return [('Server', name), ('Address', v.get('ansible_host', name)), ('SSH port', v.get('ansible_port', 22)),
             ('SSH user', v.get('ansible_user', 'inherited / default')),
+            ('Authentication', auth_label(v)),
             ('Trust', trust_label(v)), ('Server ID', v.get('server_id', 'not assigned')),
             *[(label, v.get(key, 'not set')) for label, key in FIELDS],
             ('Direct groups', ', '.join(direct_groups(data, name)) or 'none')]
@@ -275,10 +290,10 @@ def select_host(ui, data, *, multiple=False):
 
 
 def show_profiles(ui, profiles):
-    for kind in ('provider', 'deployment', 'performance'):
+    for kind in ('provider', 'deployment', 'performance', 'maintenance', 'environment'):
         ui.heading(kind.capitalize() + ' profiles')
         values = profiles[kind]
-        if kind == 'performance':
+        if kind in ('performance', 'maintenance', 'environment'):
             for value in values:
                 print('  ' + safe(value))
         else:
@@ -297,10 +312,10 @@ def pick_profile(ui, label, choices, default):
     names = list(choices)
     for i, name in enumerate(names, 1):
         extra = ', '.join(choices[name]) if isinstance(choices, dict) else ''
-        print(ui.paint(f' [{i}] ', 'bold') + ui.paint(name, 'cyan') +
+        print(ui.paint(f' [{i}] ', 'bold') + ui.paint(name or '(not set)', 'cyan') +
               (('  ' + ui.paint(extra, 'dim')) if extra else ''))
     while True:
-        answer = input(f'{label} [{safe(default)}] (number or name): ').strip()
+        answer = input(f'{label} [{safe(default or "not set")}] (number or name): ').strip()
         if not answer and default in names:
             return None
         if answer in names:
@@ -309,6 +324,45 @@ def pick_profile(ui, label, choices, default):
             return names[int(answer) - 1]
         ui.note(f'Invalid {label.lower()}. Choose a listed number or name.', 'red')
 
+
+
+def pick_profiles(ui, choices, defaults):
+    """Select one of each profile type using unique numbers in a single view."""
+    entries = {}
+    position = 1
+    default_numbers = []
+    for kind in ('deployment', 'performance', 'maintenance'):
+        ui.heading(kind.capitalize() + ' profiles')
+        values = choices[kind]
+        for name in values:
+            extra = ', '.join(values[name]) if isinstance(values, dict) else ''
+            marked = name == defaults[kind]
+            print(ui.paint(f' [{position}] ', 'bold') + ui.paint(name or '(not assigned)', 'green' if marked else 'cyan') +
+                  (ui.paint('  ' + extra, 'dim') if extra else '') + (ui.paint('  (default)', 'dim') if marked else ''))
+            entries[str(position)] = (kind, name)
+            if marked:
+                default_numbers.append(str(position))
+            position += 1
+    while True:
+        answer = input('Select profiles, comma-separated [' + ','.join(default_numbers) + ']: ').strip()
+        if not answer:
+            return dict(defaults)
+        tokens = [part.strip() for part in answer.split(',')]
+        if any(token not in entries for token in tokens):
+            ui.note('Invalid profile number. Choose one displayed number per category.', 'red')
+            continue
+        selected = {}
+        conflict = False
+        for token in tokens:
+            kind, name = entries[token]
+            if kind in selected:
+                conflict = True
+                break
+            selected[kind] = name
+        if conflict:
+            ui.note('Choose at most one profile from each category; omitted categories keep their defaults.', 'red')
+            continue
+        return {**defaults, **selected}
 
 
 def help_page(ui, directory, vault_file):

@@ -6,6 +6,17 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
+### Added
+
+- Choose shared or per-server Vault password versus reusable SSH login key during
+  Add/Edit/Replace, with explicit sudo credential selection and encrypted
+  transactional updates. Register named private keys once and use them across
+  hosts; include them in optional encrypted format-3 controller backups.
+- Numbered multi-selection of deployment, performance, maintenance and
+  functional groups, environment presets, editable deployment suggestions and
+  optional advanced hardware/pool metadata. Existing SSH trust and deployment
+  gates remain in force.
+
 ### Changed
 
 - Redesign the interactive Inventory Manager with a controller dashboard,
