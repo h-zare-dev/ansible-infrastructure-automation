@@ -22,7 +22,10 @@ The Linux module samples `/proc` and `/sys`, optionally reads `ip`/`tc` and read
 Existing INI commands keep the documented legacy behavior, including `host_key_checking=False` and the manual-bootstrap reset of ordinary `known_hosts`. That legacy path is **not hardened**. Do not use it as a fallback after an unexpected fingerprint mismatch. The managed inventory uses a separate private `.manager/known_hosts` file and explicit strict OpenSSH options for each pinned host; it disables multiplexing so an old connection cannot hide an identity change. The normal controller SSH shortcuts remain independent and do not inherit this dedicated trust file automatically.
 
 1. Import the INI in shadow mode (see A2). Keep a verified backup and console access.
-2. In the manager, choose Pin key. Obtain the public host key and its SHA256 fingerprint through an independently trusted provider console or server provisioning channel; never trust an unauthenticated network scan as the sole source. Supply the key and independently obtained fingerprint. Mismatches and conflicting effective SSH options are rejected.
+2. In the manager, choose Pin key. On the server's independently trusted provider console, run
+   `awk '{print $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub` to obtain the two fields and
+   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` to obtain the SHA256 fingerprint.
+   The server's host key is different from the controller's SSH login key. Obtain the public host key and its SHA256 fingerprint through an independently trusted provider console or server provisioning channel; never trust an unauthenticated network scan as the sole source. Supply the key and independently obtained fingerprint. Mismatches and conflicting effective SSH options are rejected.
 3. Pin all hosts before activating the managed inventory. Test a read-only Audit on one host. Change the pin only after independently verifying a rebuild or readdress. Removal removes the matching entry from the dedicated trust file, never the provider resource or unrelated OpenSSH trust.
 4. Pinned Bootstrap skips the global known-hosts reset. SSH hardening preserves other authorized keys, stages the official key and verifies key-only login with effective root privilege using a new session before writing sshd configuration. Existing SSH handler validation/reconnect and marker ordering remain. Review the real SSH server's effective config, emergency access and sudo policy on a canary before rolling out. This is a staged migration, not a guarantee of reconnect if an external provider/firewall or sshd policy changes concurrently.
 
@@ -65,7 +68,7 @@ required; narrow terminals use a stacked layout, and redirected streams or
 
 | Main menu | What you can do |
 | --- | --- |
-| 1 — List / search servers | View the table, select a number or name for details; type `/` to filter by metadata or group. |
+| 1 — List / search servers | View separate Address and Port columns, provider/country, kind, deployment/performance/maintenance, functional groups (including parents), hardware, environment, location, pool and trust status. On narrow screens the metadata appears below each row, never hidden. Select a number or name for full details; type `/` to filter. |
 | 2 — Manage servers | Add, edit IP/metadata, rename, remove or replace. Existing servers can be selected by number or name. |
 | 3 — Groups & profiles | Browse direct members and child groups, create provider/deployment/performance/maintenance/environment profiles, edit deployment suggestions, change membership in bulk. |
 | 4 — SSH & credentials | Pin host keys, choose per-server authentication, import existing per-host keys, register reusable named keys. |

@@ -19,6 +19,10 @@ The project follows Semantic Versioning for published releases.
 
 ### Changed
 
+- Show operational metadata and functional group memberships (including parent
+  groups) in the server list, with separate copy-ready IP/DNS and SSH port columns.
+  Use the available terminal width and retain every field on narrower screens.
+  Clarify the host-key verification prompts without altering the trust policy.
 - Redesign the interactive Inventory Manager with a controller dashboard,
   project/Ansible versions, colored hierarchical menus, searchable server
   tables, details, numbered selections and contextual workflow help. Existing

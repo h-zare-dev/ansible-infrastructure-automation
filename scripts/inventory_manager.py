@@ -732,6 +732,11 @@ class Manager:
         resolved = effective_inventory(self.managed, self.vault_file).get('_meta', {}).get('hostvars', {}).get(name, {})
         v.setdefault('ansible_host', resolved.get('ansible_host', name))
         v.setdefault('ansible_port', int(resolved.get('ansible_port', 22)))
+        print('Host key = server identity, NOT your Ansible SSH login key.')
+        print('Run these read-only commands in the trusted provider console of this server:')
+        print("  awk '{print $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub")
+        print('  ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub')
+        print('Paste the first output here and the SHA256 fingerprint at the next prompt.')
         key = input('Verified server public host key (type and base64): ').strip()
         actual = fingerprint(key)
         print('Calculated fingerprint:', actual)
@@ -1030,7 +1035,9 @@ class Manager:
         credential_plan = None
         revision = digest(private_read(self.managed))
         if option == '9':
-            require(all(v.get('controller_host_key') and v.get('controller_trust_mode') == 'pinned' for v in data['hosts'].values()), 'Pin every host before activation.')
+            pending = sum(ui.trust_label(v) != 'PINNED' for v in data['hosts'].values())
+            require(not pending, f'Pin every host before activation. {pending} of {len(data["hosts"])} '
+                    'servers are unpinned. Use SSH & credentials > Pin SSH host key.')
             require(staged_parse(self.directory, private_read(self.managed), check_pins=True, vault_file=self.vault_file) == data, 'Inventory validation failed.')
             if input('Use managed inventory? type ACTIVATE: ') == 'ACTIVATE':
                 local.atomic_bytes(self.active, b'managed\n', 0o600)

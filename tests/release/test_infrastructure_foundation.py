@@ -409,6 +409,54 @@ class InventoryTests(unittest.TestCase):
         self.assertIn('Needs review', status['Inventory status'])
         self.assertEqual(self.manager.managed.read_bytes(), before)
 
+    def test_server_table_wide_and_compact_show_all_operational_metadata(self):
+        data = copy.deepcopy(self.candidate)
+        host = data['hosts']['node-01']
+        host.update(ansible_host='2001:db8::10', ansible_port=2222,
+                    ansible_user='fixture-not-list-user', server_provider='hetzner',
+                    server_country='DE', server_kind='VPS', server_hardware='8 cores / 16 GB',
+                    deployment_profile='pasarguard_node', performance_profile='high_throughput',
+                    server_maintenance_group='batch_1', server_environment='production',
+                    server_location='Frankfurt', server_pool='primary-pool')
+        # node-01 inherits common through the existing pasarguard_nodes group.
+        self.assertIn('common', ui.functional_groups(data, 'node-01'))
+        self.assertIn('node-01', ui.matching_hosts(data, 'common'))
+        self.assertNotIn('common', ui.direct_groups(data, 'node-01'))
+        expected = ['2001:db8::10', '2222', 'hetzner', 'DE', 'VPS', '8 cores / 16 GB',
+                    'pasarguard_node', 'high_throughput', 'batch_1', 'production',
+                    'Frankfurt', 'primary-pool', 'common', 'abuse_protected', 'UNPINNED']
+        for width in (256, 96, 38):
+            with self.subTest(width=width):
+                out = io.StringIO()
+                with mock.patch.object(ui.Terminal, 'table_width', new=width), \
+                     mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
+                    ui.host_table(ui.Terminal(), data, ['node-01'])
+                value = out.getvalue()
+                # Whitespace wrapping may split labels and multiword values.
+                normalized = ' '.join(value.split())
+                for field in expected:
+                    self.assertIn(field, normalized)
+                self.assertNotIn('fixture-not-list-user', normalized)
+                self.assertNotIn('[2001:db8::10]:2222', normalized)
+                self.assertTrue(all(len(line) <= width for line in value.splitlines()))
+                self.assertIn('Address', normalized)
+                self.assertIn('Port', normalized)
+                if width == 256:
+                    self.assertIn('Address', value.splitlines()[0])
+                    self.assertIn('Port', value.splitlines()[0])
+                    self.assertIn('Hardware', value.splitlines()[0])
+                    self.assertRegex(value.splitlines()[2], r'2001:db8::10 +2222 +hetzner')
+                else:
+                    self.assertIn('Deployment:', value)
+                    self.assertIn('Maintenance:', value)
+
+    def test_wide_terminal_list_uses_available_screen_width(self):
+        with mock.patch.object(ui.Terminal, 'interactive', new=True), \
+             mock.patch.object(ui.shutil, 'get_terminal_size', return_value=os.terminal_size((240, 40))):
+            terminal = ui.Terminal()
+            self.assertEqual(terminal.width, 110)
+            self.assertEqual(terminal.table_width, 238)
+
     def test_terminal_width_color_and_allowlisted_metadata(self):
         data = copy.deepcopy(self.candidate)
         v = data['hosts']['node-01']
