@@ -344,3 +344,26 @@ The CI workflow installs its own pinned validation toolchain, uses only sanitize
 - State validation commands or checks performed.
 - Identify remaining operator-only verification.
 - Never claim production behavior was verified unless the operator actually tested it.
+
+## Adaptive optimization
+
+- Keep adaptive optimization within the existing role and sysctl profile.
+- Legacy remains the default; report and check mode must not load modules,
+  write sysctls, touch services, or create persistent files.
+- Adaptive apply is operator-only and must preserve active qdisc and network
+  identity, never shrink conntrack on apply, and retain private rollback data.
+- Do not run legacy Optimize concurrently with adaptive or switch a migrated
+  host back to legacy without explicit review. See docs/adaptive-optimization.md.
+
+## Infrastructure Foundation (A0–A2)
+
+- The classic INI path retains the legacy SSH behavior described above. The
+  optional managed inventory is an explicit staged migration. Never bypass
+  pinned SSH verification or replace verified fingerprints automatically.
+- The inventory manager is controller-local. Do not run deployment operations
+  with shadow inventory. Do not write real inventory, pins, keys or credentials
+  during development/CI. Only synthetic tests may exercise inventory migration.
+- Audit is read-only on managed hosts. Optional report writes are private and
+  controller-local. Missing values and failures must remain explicit.
+- Format-3 archives include allowlisted managed inventory state and overrides;
+  maintain format-2 compatibility and validate staged data before restoring.

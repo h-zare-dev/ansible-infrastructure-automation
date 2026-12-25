@@ -18,3 +18,12 @@ ping_action: allow
 # Iran IP blocking applies only to pasarguard_nodes or port_forward_nodes.
 # Set false in host_vars to exempt a specific host, including tunnel endpoints.
 iran_ip_block_enabled: true
+
+# Adaptive Optimize is explicitly selected per canary in host_vars:
+# optimization_mode: report
+# optimization_workload_profile: pasarguard_pia
+# optimization_expected_connections: 25000
+# optimization_expected_bandwidth_mbps: 400
+# optimization_expected_rtt_ms: 100
+# optimization_tcp_memory_policy: preserve
+# optimization_qdisc_mode: preserve

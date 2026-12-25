@@ -1,5 +1,9 @@
 # Ansible Infrastructure Automation
 
+[Controller roadmap](docs/controller-roadmap.md) · [Optional Prometheus discovery contract](docs/discovery-v1.md) — proposed designs.
+
+[Infrastructure Foundation (v1.6.0)](docs/infrastructure-foundation.md) — read-only Audit, staged SSH trust, encrypted recovery and interactive Inventory Manager.
+
 Production-oriented Ansible project for provisioning, securing, monitoring, and operating a multi-node Linux infrastructure.
 
 This repository uses focused Ansible roles for SSH access, DNS and baseline Linux setup, pinned operational tooling, Docker, Prometheus monitoring, PasarGuard nodes, watchdog automation, firewall controls, Port Forward Manager installation, native network tuning, and controlled maintenance.
@@ -334,7 +338,7 @@ ansible-playbook playbooks/bootstrap.yml \
   -e bootstrap_host=node-01
 ```
 
-`bootstrap.yml` targets `bootstrap_host`. Its first play disables fact gathering and runs `controller_known_hosts` entirely on localhost, before any SSH connection to the server. **Every bootstrap clears the complete contents** of `controller_known_hosts_path` (by default the Ansible controller process user's `~/.ssh/known_hosts`) with mode `0600`. This includes all hostnames, IPs, ports and hashed entries, including fingerprints for unrelated servers. If the file does not exist, the role creates an empty file and the private `~/.ssh` directory as necessary. It does not delete the controller's SSH config, private keys, or any server's authorized keys.
+`bootstrap.yml` targets `bootstrap_host`. Its first play disables fact gathering and runs `controller_known_hosts` entirely on localhost, before any SSH connection to the server. **Every legacy manual bootstrap clears the complete contents** of `controller_known_hosts_path` (by default the Ansible controller process user's `~/.ssh/known_hosts`) with mode `0600`. Pinned managed inventory skips this reset; see [SSH trust migration](docs/infrastructure-foundation.md). This includes all hostnames, IPs, ports and hashed entries, including fingerprints for unrelated servers. If the file does not exist, the role creates an empty file and the private `~/.ssh` directory as necessary. It does not delete the controller's SSH config, private keys, or any server's authorized keys.
 
 **Security tradeoff:** Emptying `known_hosts` discards prior host-key trust for *every* connection made by that controller user. Verify newly presented server host-key fingerprints through an independent trusted channel before accepting them. The `ansible.cfg` currently disables Ansible's `host_key_checking`, which further reduces its ability to detect impersonation; this reset does not restore that protection. Running Ansible as root resets `/root/.ssh/known_hosts`, not `/home/hossein/.ssh/known_hosts`. Use an explicit `controller_known_hosts_path` only if a different controller-user file is intended.
 
@@ -574,6 +578,13 @@ ansible-playbook playbooks/operations/optimize.yml \
 The repository now owns the complete `optimization` role; it no longer downloads or executes ServerTools. The role selects RAM-aware S/M/L/XL capacity tiers, preserves already-higher kernel capacity values, can incorporate `optimization_expected_users`, configures supported BBR/qdisc settings, manages file-descriptor and optional CPU/NIC tuning, caps journald, enables NTP when available, and optionally retires conflicting files from the former ServerTools integration. Normal runs use batched sysctl probes and one final safety verification; legacy migration and network-counter deltas are opt-in via `optimization_migrate_servertools=true` and `optimization_report_network_counters=true`.
 
 Before and after tuning it verifies critical live sysctls and checks that the default route, interface IPv4 address set, resolver file, live qdisc (unless explicitly opted in), and running Docker container set were not unexpectedly changed. Normal repeat runs are designed to be idempotent; check mode uses read-only probes and predicts supported kernel modules without loading them.
+
+For opt-in workload/hardware-aware socket and conntrack tuning, use
+`optimization_mode=report` first, then explicitly select `apply` for a reviewed
+canary. Adaptive mode preserves active qdiscs, application settings and the
+existing role-owned sysctl file, and supports a private rollback snapshot.
+See [adaptive optimization and rollout](docs/adaptive-optimization.md).
+Existing inventories keep the legacy default until opted in.
 
 See [`docs/native-vpn-optimization.md`](docs/native-vpn-optimization.md) for the exact scope, safety boundaries, capacity tiers, check-mode behavior, and validation workflow.
 

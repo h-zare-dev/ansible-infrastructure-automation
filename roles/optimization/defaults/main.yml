@@ -53,3 +53,15 @@ optimization_tiers:
     netdev_backlog: 65536
     buffer_bytes: 67108864
     conntrack_max: 2097152
+
+# Opt-in staged adaptive tuning; existing inventories retain legacy behavior.
+optimization_mode: legacy
+optimization_workload_profile: auto
+optimization_expected_bandwidth_mbps: 0
+optimization_expected_rtt_ms: 0
+optimization_expected_connections: 0
+optimization_expected_tracked_connections: 0
+optimization_application_reserve_mib: 0
+optimization_tcp_max_mib: 0
+optimization_tcp_memory_policy: preserve
+optimization_qdisc_mode: preserve

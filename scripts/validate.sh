@@ -54,7 +54,10 @@ echo
 echo "==> Checking operational failure and CI security contracts"
 python3 -m unittest discover -s tests/release -p 'test_operational_hardening.py' -v
 python3 -m unittest discover -s tests/release -p 'test_network_policies.py' -v
-python3 -m unittest discover -s tests/release -p 'test_optimization_execution.py' -v
+python3 -m unittest discover -s tests/release -p 'test_optimization*.py' -v
+python3 -m unittest discover -s tests/release -p 'test_infrastructure_foundation.py' -v
+ansible-playbook -i localhost, -c local playbooks/operations/audit.yml -e 'ansible_become=false audit_sample_seconds=1' --check
+ansible-playbook -i localhost, tests/release/optimization_adaptive_report.yml
 
 echo
 if [[ "${CI_CONTROLLER_TESTS_IN_RECOVERY_JOB:-false}" == "true" ]]; then

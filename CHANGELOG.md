@@ -6,6 +6,75 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
+### Added
+
+- Bulk import independently verified public SSH host keys from a selected
+  OpenSSH known_hosts file and view per-server pin status. Match exact
+  endpoints (including hashed names and custom ports), report missing,
+  conflicting, revoked or unsupported records, preview fingerprints and
+  commit eligible pins together only after explicit trust confirmation.
+  Preserve existing pins and require review of existing-pin conflicts.
+
+- Choose shared or per-server Vault password versus reusable SSH login key during
+  Add/Edit/Replace, with explicit sudo credential selection and encrypted
+  transactional updates. Register named private keys once and use them across
+  hosts; include them in optional encrypted format-3 controller backups.
+- Numbered multi-selection of deployment, performance, maintenance and
+  functional groups, environment presets, editable deployment suggestions and
+  optional advanced hardware/pool metadata. Existing SSH trust and deployment
+  gates remain in force.
+
+### Changed
+
+- Show operational metadata and functional group memberships (including parent
+  groups) in the server list, with separate copy-ready IP/DNS and SSH port columns.
+  Use the available terminal width and retain every field on narrower screens.
+  Clarify the host-key verification prompts without altering the trust policy.
+- Redesign the interactive Inventory Manager with a controller dashboard,
+  project/Ansible versions, colored hierarchical menus, searchable server
+  tables, details, numbered selections and contextual workflow help. Existing
+  migration, trust and explicit commit/activation safeguards remain intact.
+- Normalize group member ordering before managed inventory round-trip validation
+  so rename and multi-server edits do not fail solely because of list order.
+
+### Fixed
+
+- Retry invalid Inventory Manager inputs in place, including ISO country codes,
+  endpoints, usernames, profile selections and groups; preserve earlier answers
+  and retain final transactional validation. Clarify shared SSH/Vault defaults
+  versus per-server credentials and server-identity pins.
+
+## [1.6.0] - 2026-12-24
+
+Combined A0/A1/A2 Infrastructure Foundation release candidate (planned 1.4,
+1.5 and 1.6 milestones). Includes previously unreleased adaptive Optimize.
+
+### Added
+
+- Read-only Linux Audit with bounded counter sampling, per-core CPU,
+  memory/PSI, TCP, conntrack, network error deltas, service and exporter
+  coverage, optional private reports and explicit unreachable outcomes.
+- Interactive inventory manager with stable server IDs, provider/deployment/
+  performance profiles, multiple group memberships, bulk CSV import and
+  shadow INI-to-YAML migration with effective-variable parity checks.
+- Opt-in pinned SSH identity policy, independently verified host keys,
+  per-host encrypted initial/sudo credentials and imported private login keys.
+  Preserve emergency authorized keys and verify key-only privileged access
+  before pinned SSH hardening.
+- Optional format-3 encrypted controller backup with managed inventory,
+  trust, per-host Vault, profiles and overrides; retain format-2 recovery.
+
+
+- Opt-in adaptive Optimize report/apply/rollback modes with hardware and
+  workload-aware TCP/socket and conntrack sizing, conservative conflict
+  detection, targeted verification and private last-transaction rollback.
+  Existing inventories retain legacy defaults; live qdisc and CPU steering
+  changes are excluded from this phase.
+
+### Fixed
+
+- Use the actual host page size in explicit legacy TCP memory sizing.
+
 ## [1.3.0] - 2026-12-15
 
 Minor release introducing inventory-scoped network policies and faster

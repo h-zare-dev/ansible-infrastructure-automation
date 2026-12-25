@@ -308,3 +308,17 @@
       - optimization_tcp_rmem_live | length == 3
       - optimization_tcp_wmem_live | length == 3
     fail_msg: "Could not read the running TCP buffer defaults safely."
+
+- name: Read actual page size for explicit legacy TCP memory sizing
+  ansible.builtin.command:
+    argv: [getconf, PAGESIZE]
+  register: optimization_legacy_page_size
+  changed_when: false
+  check_mode: false
+  when: optimization_expected_users | int > 0
+
+- name: Validate actual page size before legacy TCP memory sizing
+  ansible.builtin.assert:
+    that:
+      - optimization_legacy_page_size.stdout | trim is match('^[1-9][0-9]*$')
+  when: optimization_expected_users | int > 0

@@ -52,3 +52,15 @@ ansible_ssh_key.*
 
 # Local disaster recovery files (never commit)
 /recovery/
+
+# Private managed inventory, trust and diagnostic data
+/reports/
+/inventory/hosts.managed.yml
+/inventory/.manager/
+/inventory/host_vars/
+/inventory/group_vars/*
+!/inventory/group_vars/all/
+!/inventory/group_vars/ssh_ubuntu.yml
+/inventory/group_vars/all/*
+!/inventory/group_vars/all/vars.yml
+!/inventory/group_vars/all/vault.yml.example
