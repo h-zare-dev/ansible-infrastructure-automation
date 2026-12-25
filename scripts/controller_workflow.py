@@ -25,6 +25,8 @@ import urllib.request
 import uuid
 
 import controller_manager as old
+import controller_inventory_backup as inventory_backup
+from inventory_manager import inventory_lock
 
 CODE = Path(__file__).resolve().parents[1]
 MAX_ARCHIVE = 48 * 1024 * 1024
@@ -208,9 +210,14 @@ class Controller:
                 "ssh/ansible_ssh_key"})
             if not data[name]:
                 fail("Required file is empty: " + name)
+        # Snapshot manager state under the same lock used by interactive writes.
+        with inventory_lock(self.paths.repository / "inventory", shared=True):
+            extras = inventory_backup.collect(self.paths)
+            for name in sorted(extras):
+                data[name] = inventory_backup.read_extra(self.paths, name)
         data[SETTINGS] = json.dumps(settings, sort_keys=True).encode()
         manifest = {
-            "format": 2, "created_utc": now(),
+            "format": 3 if extras else 2, "created_utc": now(),
             "repository": "h-zare-dev/ansible-infrastructure-automation",
             "git_commit": old.git_version(self.paths),
             "files": {name: {"sha256": hashlib.sha256(blob).hexdigest(),
@@ -236,22 +243,26 @@ class Controller:
             # Iterate rather than extract; stop immediately on an unknown member.
             with tarfile.open(plain, "r|gz") as archive:
                 for member in archive:
-                    if (member.name not in expected or member.name in result or
-                            not member.isfile() or not 0 < member.size <= old.MAX_FILE):
+                    if ((member.name not in expected and
+                         not (member.name.startswith("payload/") and inventory_backup.allowed(member.name[8:]))) or
+                            member.name in result or not member.isfile() or not 0 <= member.size <= old.MAX_FILE or
+                            len(result) >= 1031 or sum(map(len, result.values())) + member.size > MAX_ARCHIVE):
                         fail("Unexpected, duplicate or unsafe archive entry.")
                     data = archive.extractfile(member).read(old.MAX_FILE + 1)
                     if len(data) != member.size:
                         fail("Truncated archive entry.")
                     result[member.name] = data
-            if set(result) != expected:
+            if not expected <= set(result):
                 fail("Archive is missing required files.")
             manifest = json.loads(result.pop("manifest.json"))
-            if (manifest.get("format") != 2 or
+            extras = {name[8:] for name in result} - ENTRIES
+            inventory_backup.check_names(extras)
+            if (manifest.get("format") != (3 if extras else 2) or
                     manifest.get("repository") != "h-zare-dev/ansible-infrastructure-automation" or
                     not re.fullmatch(r"[a-f0-9]{40,64}", manifest.get("git_commit", "")) or
-                    set(manifest.get("files", {})) != ENTRIES):
+                    set(manifest.get("files", {})) != ENTRIES | extras):
                 fail("Unsupported archive manifest.")
-            payload = {name: result["payload/" + name] for name in ENTRIES}
+            payload = {name: result["payload/" + name] for name in ENTRIES | extras}
             for name, blob in payload.items():
                 if manifest["files"][name] != {
                     "size": len(blob), "sha256": hashlib.sha256(blob).hexdigest()
@@ -371,7 +382,11 @@ class Controller:
             stage = old.Paths(repository=work / "repo", home=work / "home", work_dir=work)
             for name in old.FILES:
                 old.atomic_bytes(stage.target(name), payload[name], old.FILES[name][2])
+            extras = set(payload) - ENTRIES
+            for name in extras:
+                old.atomic_bytes(inventory_backup.path_for(stage, name), payload[name], 0o600)
             old.repair(stage, vault_binary=old.executable("ansible-vault"))
+            inventory_backup.validate_stage(stage, extras)
             original = self.paths.home / ".ssh/config"
             existing = (regular(original, private=True)
                         if preserve_existing and (original.exists() or original.is_symlink()) else None)
@@ -391,7 +406,7 @@ class Controller:
             env = {k: v for k, v in os.environ.items() if not k.startswith("ANSIBLE_")}
             env.update(ANSIBLE_CONFIG=str(cfg), ANSIBLE_ROLES_PATH=str(self.code / "roles"))
             old.run_checked([old.executable("ansible-playbook"),
-                             "-i", str(stage.target("inventory/hosts.ini")),
+                             "-i", str(stage.repository / "inventory/hosts.managed.yml" if "inventory/.manager/active" in extras else stage.target("inventory/hosts.ini")),
                              "--vault-password-file", str(stage.target("credentials/vault_pass")),
                              str(self.code / "scripts/controller-aliases.yml"),
                              "-e", json.dumps({
@@ -407,12 +422,14 @@ class Controller:
                 source = self.source(request)
                 secret = password(request.get("password", ""))
                 manifest, payload = self.inspect(source, secret)
-                with self.validated(payload, preserve_existing=restore) as (aliases, original_config):
+                with inventory_lock(self.paths.repository / "inventory"), self.validated(payload, preserve_existing=restore) as (aliases, original_config):
                     if restore:
                         if request.get("confirm") != "RESTORE":
                             fail("Restore was not explicitly confirmed.")
                         targets = [(self.paths.target(name), payload[name], old.FILES[name][2])
                                    for name in old.FILES]
+                        targets += [(inventory_backup.path_for(self.paths, name), payload[name], 0o600)
+                                    for name in sorted(set(payload) - ENTRIES)]
                         targets += [(self.settings_file, payload[SETTINGS], 0o600),
                                     (self.password_file, secret.encode(), 0o600)]
                         if any(p.exists() or p.is_symlink() for p, _, _ in targets):
@@ -446,7 +463,7 @@ class Controller:
                             archive=source.name, verified=True,
                             revision=json.loads(payload[SETTINGS])["revision"])
                 return ("Restore successful; SSH shortcuts rebuilt; automatic backup not enabled."
-                        if restore else "Backup verified: six entries, SHA-256, Vault and SSH keypair.")
+                        if restore else "Backup verified: manifest, SHA-256, Vault and SSH keypair.")
             except Exception:
                 self.record(operation="restore" if restore else "verify", result="failed",
                             verified=False)

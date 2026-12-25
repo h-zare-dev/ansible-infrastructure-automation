@@ -4,7 +4,7 @@
   gather_facts: false
   roles:
     - role: controller_known_hosts
-      when: not (bootstrap_auto_mode | default(false) | bool)
+      when: not (bootstrap_auto_mode | default(false) | bool) and (controller_trust_mode | default('legacy')) != 'pinned'
 
 - name: Bootstrap server
   hosts: "{{ bootstrap_host }}"
@@ -24,9 +24,9 @@
         none
         if (bootstrap_auto_mode | default(false) | bool)
         and (bootstrap_auto_auth_method | default('password')) == 'key'
-        else vault_ansible_password
+        else (vault_host_credentials | default({})).get(server_id | default(''), {}).get('password', vault_ansible_password)
       }}
-    ansible_become_pass: "{{ vault_ansible_become_pass }}"
+    ansible_become_pass: "{{ (vault_host_credentials | default({})).get(server_id | default(''), {}).get('become_password', vault_ansible_become_pass) }}"
     system_update_reboot: true
 
   # Finish access/bootstrap provisioning before the potentially rebooting OS upgrade.

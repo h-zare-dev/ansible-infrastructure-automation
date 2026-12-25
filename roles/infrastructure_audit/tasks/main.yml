@@ -1,0 +1,9 @@
+---
+- name: Sample read-only Linux diagnostics
+  linux_audit:
+    sample_seconds: "{{ audit_sample_seconds | default(3) }}"
+  register: infrastructure_audit_result
+  changed_when: false
+  ignore_unreachable: true
+  failed_when: false
+  no_log: true

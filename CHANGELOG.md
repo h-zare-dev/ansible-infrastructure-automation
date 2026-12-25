@@ -6,7 +6,26 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-24
+
+Combined A0/A1/A2 Infrastructure Foundation release candidate (planned 1.4,
+1.5 and 1.6 milestones). Includes previously unreleased adaptive Optimize.
+
 ### Added
+
+- Read-only Linux Audit with bounded counter sampling, per-core CPU,
+  memory/PSI, TCP, conntrack, network error deltas, service and exporter
+  coverage, optional private reports and explicit unreachable outcomes.
+- Interactive inventory manager with stable server IDs, provider/deployment/
+  performance profiles, multiple group memberships, bulk CSV import and
+  shadow INI-to-YAML migration with effective-variable parity checks.
+- Opt-in pinned SSH identity policy, independently verified host keys,
+  per-host encrypted initial/sudo credentials and imported private login keys.
+  Preserve emergency authorized keys and verify key-only privileged access
+  before pinned SSH hardening.
+- Optional format-3 encrypted controller backup with managed inventory,
+  trust, per-host Vault, profiles and overrides; retain format-2 recovery.
+
 
 - Opt-in adaptive Optimize report/apply/rollback modes with hardware and
   workload-aware TCP/socket and conntrack sizing, conservative conflict

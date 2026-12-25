@@ -1,0 +1,91 @@
+# Infrastructure Foundation (target v1.6.0)
+
+This delivery groups A0 (1.4), A1 (1.5) and A2 (1.6) into one release candidate. Ansible Classic remains usable with the existing INI and playbooks. Inventory selection, trust migration and new security behavior are opt-in. No production host is contacted by the inventory manager, installer, backup or restore. Automatic username discovery, forced password changes, unified deployment and Telegram control are later milestones.
+
+## A0 · Linux audit
+
+```bash
+ansible-playbook playbooks/operations/audit.yml --limit node-01
+ansible-playbook playbooks/operations/audit.yml --limit pasarguard_nodes
+ansible-playbook playbooks/operations/audit.yml -e audit_sample_seconds=5
+ansible-playbook playbooks/operations/audit.yml --limit node-01 --check
+ansible-playbook playbooks/operations/audit.yml --limit node-01 \
+  -e "audit_report_dir=$PWD/reports/audit/$(date -u +%Y%m%dT%H%M%SZ)"
+```
+
+Without a report directory, expected `changed=0` includes check mode. A requested local report writes private JSON files (`summary.json` plus one hash-named file per selected host, with its inventory name inside); these controller writes are reported as changes. Use a new directory per sample. The report is ignored by Git. Back up or delete diagnostic reports according to local retention requirements.
+
+The Linux module samples `/proc` and `/sys`, optionally reads `ip`/`tc` and read-only service status, aggregates container states without environment/config inspection, and checks metric-family availability from the local standard exporter. It does not install dependencies, restart services, modify sysctls, initiate speed tests or query the external NOC. Missing metrics, reset counters and unsupported collectors are `null`/UNKNOWN. Counter deltas use a measured monotonic interval (1–10 seconds). Qdisc counters are cumulative; retransmissions describe local TCP endpoints, not all transit traffic. Guest CPU and interface speed may differ from physical capacity. CPU/RAM 80/95%, conntrack 75/90%, and nonzero error/drop/OOM deltas are diagnostic warning thresholds, not service-level alerts or an instruction to tune. Verify sustained pressure under comparable load. Do not equate an inactive optional service with an outage. A failed/unreachable host remains in fleet output and makes the play incomplete. The structured report is versioned independently from the controller release.
+
+## A1 · SSH trust and credentials
+
+Existing INI commands keep the documented legacy behavior, including `host_key_checking=False` and the manual-bootstrap reset of ordinary `known_hosts`. That legacy path is **not hardened**. Do not use it as a fallback after an unexpected fingerprint mismatch. The managed inventory uses a separate private `.manager/known_hosts` file and explicit strict OpenSSH options for each pinned host; it disables multiplexing so an old connection cannot hide an identity change. The normal controller SSH shortcuts remain independent and do not inherit this dedicated trust file automatically.
+
+1. Import the INI in shadow mode (see A2). Keep a verified backup and console access.
+2. In the manager, choose Pin key. Obtain the public host key and its SHA256 fingerprint through an independently trusted provider console or server provisioning channel; never trust an unauthenticated network scan as the sole source. Supply the key and independently obtained fingerprint. Mismatches and conflicting effective SSH options are rejected.
+3. Pin all hosts before activating the managed inventory. Test a read-only Audit on one host. Change the pin only after independently verifying a rebuild or readdress. Removal removes the matching entry from the dedicated trust file, never the provider resource or unrelated OpenSSH trust.
+4. Pinned Bootstrap skips the global known-hosts reset. SSH hardening preserves other authorized keys, stages the official key and verifies key-only login with effective root privilege using a new session before writing sshd configuration. Existing SSH handler validation/reconnect and marker ordering remain. Review the real SSH server's effective config, emergency access and sudo policy on a canary before rolling out. This is a staged migration, not a guarantee of reconnect if an external provider/firewall or sshd policy changes concurrently.
+
+The Credentials menu uses the existing Vault password file and prompts without echo. It stores initial SSH and sudo passwords encrypted in `inventory/group_vars/all/host_credentials.yml`, indexed by immutable server ID. Blank SSH password means key-only; blank sudo means passwordless sudo. Bootstrap and Auto Bootstrap fall back to the existing global Vault credentials if a server-specific entry is absent. Pinned inventory supplies the per-host sudo credential to ordinary Ansible operations. Explicit key import copies an existing, operator-owned unencrypted SSH login key into the mode-0600 `.manager/keys/<server_id>` file; use an operator-controlled SSH agent for passphrase-protected keys. No credential appears in normal Inventory output or arguments. Key import does not install anything remotely. Do not embed cleartext passwords or arbitrary commands in inventory variables.
+
+A readdress preserves the ID but invalidates the old pin. Replace creates a new logical ID and requires a new pin/credentials. Decommission removes inventory membership; old local credentials are retained for recovery until the operator explicitly retires them. No provider API deletion. Upstream unsigned release artifacts, shared delegated writes, existing watchdog restart policy and firewall ownership are reviewed below; cryptographic upstream verification and global restart coordinator are outside this migration.
+
+### Recovery
+
+The existing backup menus, age encryption, optional Telegram upload and timer remain. Format 2 archives remain readable/writable for legacy-only inventories. Format 3 is selected when additional private state exists and includes the original INI, managed YAML, source digest, active selection, pins, custom profiles, imported keys, encrypted per-host Vault and private host/group overrides (including archived overrides for removed hosts). Only allowlisted paths are accepted. Symlinks, duplicate entries, unsafe paths, oversize archives and missing required managed state fail verification. Restored data is validated in private staging using the archive's Vault password and Ansible tooling before files are created; aliases are regenerated for the selected inventory. Restore still refuses to overwrite an existing destination and does not run remote provisioning. Manually referenced keys outside the manager, operator SSH configuration, and arbitrary external files are not included. Verify them independently. Existing format-1 archives use the documented legacy recovery path.
+
+## A2 · Interactive inventory and profiles
+
+From the repository root, using the existing controller environment:
+
+```bash
+python3 scripts/inventory_manager.py
+# Noninteractive local import and validation, never SSH:
+python3 scripts/inventory_manager.py import
+python3 scripts/inventory_manager.py validate
+# In the manager, select Activate after pinning and reviewing every host.
+export ANSIBLE_INVENTORY="$(python3 scripts/inventory_manager.py path)"
+ansible-inventory --graph
+ansible-playbook playbooks/operations/audit.yml --limit node-01
+```
+
+The manager uses the installed Ansible virtual environment when necessary. Explicit `-i inventory/hosts.managed.yml` is also supported after activation; do not use the shadow inventory to deploy. `path` returns the selected inventory and checks effective host identity settings. On a new shell repeat the export, or configure the operator's shell profile after migration. To roll back, select Classic and reset `ANSIBLE_INVENTORY` to `inventory/hosts.ini` (or unset it). Do not roll back to legacy SSH trust after a mismatch. The original INI remains frozen while managed inventory is in use. A manual INI change after import blocks management until reconciled; there is no silent overwrite. Keep one selected source. Normal `ansible-playbook` without a selection still uses the classic default; automatic mode switching is not introduced by this release.
+
+The menu provides list/search by metadata, add/edit/rename/readdress/remove/replace, single and multi-host membership changes, custom provider/deployment/performance profiles, CSV import, credential and pin management, activate and Classic selection. Changes are previewed and explicitly confirmed; IDs are immutable except Replace. The CSV schema is intentionally non-secret:
+
+```csv
+name,ip,port,provider,country,groups
+node-demo,192.0.2.40,22,hetzner,DE,common;pasarguard_nodes
+```
+
+Provider profiles suggest SSH users, Deployment profiles suggest functional groups, Performance profiles label workload for future measured tuning. Existing role memberships are preserved by default; review the functional groups in the edit prompt when changing a profile. `meta_provider_*`, `meta_country_*`, `meta_location_*`, `meta_kind_*`, `meta_deployment_*`, `meta_performance_*`, `meta_env_*`, `meta_pool_*` and `meta_maintenance_*` are derived selection groups. They are reserved for the manager. `pasarguard_nodes`, `port_forward_nodes`, `common`, `ssh_ubuntu` and other existing groups continue to drive playbooks. Iran-based servers selected with country IR or the Iran tunnel profile receive `iran_ip_block_enabled: false`; review ambiguous imported hosts explicitly. The Performance label does not apply tuning or change Optimize behavior.
+
+Ansible parses the INI in place and the candidate YAML is validated using both the Ansible parser and the inventory CLI. Direct groups, hierarchy, variables and effective host variables must match (except new IDs). Adjacent private overrides are retained and rename moves standard host_vars entries with rollback on validation failure. Unsupported/ambiguous inputs (duplicate SSH endpoints, conflicting groups, unsupported vars, unverified SSH overrides) stop migration. A file lock serializes the manager and backup, a revision hash detects external edits, and private writes use atomic replacement. Raw Ansible commands and manual file editors do not participate in this lock; do not run deployment or manual changes during an inventory transition. A multi-file crash can leave managed selection blocked until the last verified backup is restored; the tool never falls back to unverified pins.
+
+Examples using existing playbooks after selecting managed inventory:
+
+```bash
+ansible-playbook playbooks/operations/audit.yml --limit meta_country_de
+ansible-playbook playbooks/operations/optimize.yml -e optimize_hosts=meta_provider_hetzner -e optimization_mode=report
+ansible-playbook playbooks/site.yml --list-hosts --limit pasarguard_nodes
+```
+
+## Current execution and safety map
+
+| Entry point | Targets | Main effects / boundaries |
+| --- | --- | --- |
+| Bootstrap manual | explicit `bootstrap_host`, sequential | SSH hardening and controller aliases, Cloudflare DNS, final OS update and required reboot; completion marker last. Legacy trust reset is controller-local; pinned path skips it. |
+| Bootstrap auto | all inventory for discovery; verified new/partial hosts for provisioning | key/password probes, in-memory groups, no on-disk inventory change, no global reset; unreachable/review hosts excluded. |
+| Site baseline | all selected hosts | SSH configuration/handler, aliases, DNS and hostname/resolver, packages, Speedtest installation, vendor-detected FloatIP installation, monitoring target generation, ping and Iran IP policy reconciliation. |
+| Site PasarGuard | `pasarguard_nodes` | Docker, PasarGuard, watchdog and optionally abuse firewall; service and package changes possible. |
+| Site forwarding | `port_forward_nodes` | Native forwarding manager and unit installation; does not activate forwarding by installation. |
+| Optimize | default `common`, explicit `optimize_hosts` | Legacy sysctl, limits and performance role; adaptive report/apply/rollback opt-in. Do not tune before evidence or run concurrent adaptive/legacy operations. |
+| System/security update | reachable selected hosts, sequential | package upgrades; system update may reboot, unattended policy defers critical service restarts. |
+| Audit/certificate view | selected hosts | read-only; certificate viewer emits only public PEM; audit optionally saves private reports locally. |
+| Backup/restore | localhost | encrypted controller archives, optional Telegram and timer; never run provisioning. |
+
+Shared controller writes include aliases, monitoring target files, known-hosts legacy reset and backups. Inventory/backup state is locked here; independent `site.yml` executions can still compete for aliases/monitoring. Preserve existing firewall table ownership, avoid overlapping provisioning and use role-specific operations. The later Enhanced job scheduler must enforce shared-resource locks. Existing upstream FloatIP and Port Forward Manager tags lack verifiable checksum/signature assets; HTTPS release retrieval does not independently authenticate contents.
+
+## Acceptance and release
+
+Run repository CI (including Secret Scan and Recovery); validate INI/YAML parity, failed/unreachable Audit and preserved zero-change repeated read-only runs, generated pin mismatch handling, Vault round-trip and version-2/version-3 backup/restore. Follow the repository's existing promotion workflow. On a disposable server, verify real key-only + sudo login, rebuild mismatch, IP change, optional custom key and emergency access before production. Run one canary Node, forwarding endpoint and tunnel audit and compare results with Grafana. No automatic password reset, server purchases, NOC API, job database or Telegram management are added by this phase.
