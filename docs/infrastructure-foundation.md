@@ -75,7 +75,22 @@ required; narrow terminals use a stacked layout, and redirected streams or
 
 Changes are previewed and explicitly confirmed; IDs are immutable except Replace.
 Profile selections accept a number or name; Enter retains the previous/default
-value. Passwords, private keys and raw host keys are never displayed in tables or
+value. Interactive Add/Edit/Replace validate each field before proceeding:
+server names, IP/DNS syntax, port range and duplicate host/port, actual ISO 3166-1
+alpha-2 country codes (e.g. DE, FR, IR), SSH user, profile selection and functional
+group names. Lowercase country codes are normalized; optional fields still accept
+Enter. A rejected field is re-prompted without discarding earlier answers. Use
+`:back` at the port prompt to correct the address; Ctrl-C cancels unsaved changes.
+CSV imports reuse the same checks, report the rejected row number and save nothing
+if any row is invalid. Final inventory validation and explicit commit remain mandatory.
+
+When the shared controller SSH key and global Vault credentials already work,
+there is nothing to re-enter in Add/Edit. Leave the SSH login user blank to
+preserve its existing value or inventory inheritance. The SSH & credentials menu
+is for per-server overrides; a blank initial password in its encrypted credential
+editor explicitly records key-only, not a request to inherit the shared password.
+SSH host-key pinning is separate from authentication and remains required for
+managed activation. Passwords, private keys and raw host keys are never displayed in tables or
 server details. Enter returns from results; Ctrl-C cancels the current prompt
 and returns to the main menu. The command-line `import`, `validate` and `path`
 entry points remain unchanged.

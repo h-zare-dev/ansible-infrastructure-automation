@@ -15,6 +15,13 @@ The project follows Semantic Versioning for published releases.
 - Normalize group member ordering before managed inventory round-trip validation
   so rename and multi-server edits do not fail solely because of list order.
 
+### Fixed
+
+- Retry invalid Inventory Manager inputs in place, including ISO country codes,
+  endpoints, usernames, profile selections and groups; preserve earlier answers
+  and retain final transactional validation. Clarify shared SSH/Vault defaults
+  versus per-server credentials and server-identity pins.
+
 ## [1.6.0] - 2026-12-24
 
 Combined A0/A1/A2 Infrastructure Foundation release candidate (planned 1.4,

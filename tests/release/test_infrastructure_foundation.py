@@ -162,6 +162,105 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(result['hosts']['new-node']['server_id'], self.candidate['hosts']['node-01']['server_id'])
         self.assertEqual(result['hosts']['new-node']['ansible_host'], self.candidate['hosts']['node-01']['ansible_host'])
 
+    def test_add_retries_each_invalid_field_and_preserves_input(self):
+        before = self.manager.managed.read_bytes()
+        answers = [
+            'NODE-01', 'common', 'lab-new',
+            '999.999.999.999', 'http://example.test', '192.0.2.10',
+            'abc', '65536', '', ':back', '192.0.2.99', '2222',
+            '99', '2', 'root user', '',
+            '+49', 'ZZ', 'de', 'Frankfurt\x1b[2J', 'Frankfurt',
+            'VPS', '8 cores', 'lab', 'pool-1', 'weekend',
+            '99', '3', 'invalid', '3',
+            'meta_provider_aws', 'bad group', 'node-01', 'common,pasarguard_nodes',
+            'YES',
+        ]
+        out = io.StringIO()
+        with mock.patch('builtins.input', side_effect=answers) as prompts, \
+             mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
+            self.manager.run_action('3', ui.Terminal())
+        # Verify the same prompt is repeated immediately, not at form completion.
+        asked = [call.args[0] for call in prompts.call_args_list]
+        self.assertEqual(len(asked), len(answers))
+        for first, last in ((0, 2), (3, 5), (6, 9), (12, 13), (14, 15),
+                            (16, 18), (19, 20), (26, 27), (28, 29), (30, 33)):
+            self.assertEqual(len(set(asked[first:last + 1])), 1, asked[first:last + 1])
+        self.assertIn('Invalid country', out.getvalue())
+        self.assertIn('SSH endpoint already belongs', out.getvalue())
+        self.assertIn('No password or private key is requested here', out.getvalue())
+        self.assertNotEqual(self.manager.managed.read_bytes(), before)
+        result = self.manager.load()
+        host = result['hosts']['lab-new']
+        self.assertEqual(host['ansible_host'], '192.0.2.99')
+        self.assertEqual(host['ansible_port'], 2222)
+        self.assertEqual(host['server_country'], 'DE')
+        self.assertEqual(host['server_location'], 'Frankfurt')
+        self.assertEqual(host['server_provider'], 'hetzner')
+        self.assertEqual(host['deployment_profile'], 'pasarguard_node')
+        self.assertEqual(host['performance_profile'], 'high_throughput')
+        self.assertNotIn('ansible_user', host)
+        self.assertNotIn('ansible_password', host)
+        self.assertNotIn('ansible_ssh_private_key_file', host)
+        self.assertFalse(self.manager.credentials.exists())
+        self.assertEqual(im.memberships(result, 'lab-new')[:1], ['common'])
+
+    def test_cancel_during_retry_does_not_save_partial_entry(self):
+        before = self.manager.managed.read_bytes()
+        with mock.patch('builtins.input', side_effect=['lab-new', '192.0.2.99', '', '2', '', '+49', KeyboardInterrupt]), \
+             mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                self.manager.run_action('3', ui.Terminal())
+        self.assertEqual(self.manager.managed.read_bytes(), before)
+        self.assertFalse(self.manager.credentials.exists())
+
+    def test_edit_retry_retains_existing_connection_and_identity(self):
+        before = self.manager.load()
+        answers = ['9999', 'node-01', 'bad host', '', '65536', '', '99', '', '', '+49', 'FR',
+                   '', '', '', '', '', '', '', '', '', 'YES']
+        with mock.patch('builtins.input', side_effect=answers), \
+             mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(io.StringIO()):
+            self.manager.run_action('4', ui.Terminal())
+        updated = self.manager.load()['hosts']['node-01']
+        self.assertEqual(updated['server_id'], before['hosts']['node-01']['server_id'])
+        self.assertEqual(updated['ansible_host'], before['hosts']['node-01']['ansible_host'])
+        self.assertEqual(updated['server_country'], 'FR')
+
+    def test_bulk_csv_uses_same_validation_without_partial_save(self):
+        before = self.manager.managed.read_bytes()
+        source = self.root / 'servers.csv'
+        source.write_text('name,ip,port,provider,country,groups\n'
+                          'csv-valid,192.0.2.90,22,aws,de,common\n'
+                          'csv-invalid,192.0.2.91,22,aws,ZZ,common\n')
+        with mock.patch('builtins.input', return_value=str(source)), redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(old.BackupError, 'CSV line 3: Invalid country'):
+                self.manager.run_action('12', ui.Terminal())
+        self.assertEqual(self.manager.managed.read_bytes(), before)
+        source.write_text('name,ip,port,provider,country,groups\n'
+                          'csv-valid,192.0.2.90,22,aws,de,common\n')
+        with mock.patch('builtins.input', side_effect=[str(source), 'YES']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('12', ui.Terminal())
+        self.assertEqual(self.manager.load()['hosts']['csv-valid']['server_country'], 'DE')
+
+    def test_country_and_endpoint_validation(self):
+        self.assertEqual(im.form_country('de'), 'DE')
+        self.assertEqual(im.form_country(''), '')
+        self.assertEqual(len(im.COUNTRY_CODES), 249)
+        for country in ('+49', 'Germany', 'ZZ', 'UK', 'ß'):
+            with self.assertRaisesRegex(old.BackupError, 'Invalid country'):
+                im.form_country(country)
+        for address in ('192.0.2.5', '2001:db8::1', 'node.example.test'):
+            self.assertEqual(im.form_address(address), address)
+        for address in ('1.2.3.999', 'node..example.test', '-node', 'https://node.example.test', 'fe80::1%bad scope'):
+            with self.assertRaisesRegex(old.BackupError, 'Invalid IP or DNS'):
+                im.form_address(address)
+        for port in ('0', '-1', '65536', '1.5', 'not-a-port'):
+            with self.assertRaisesRegex(old.BackupError, 'SSH port'):
+                im.form_port(port)
+        data = {'hosts': {'first': {'ansible_host': '2001:0db8::1', 'ansible_port': 22}}}
+        with self.assertRaisesRegex(old.BackupError, 'endpoint already belongs'):
+            im.validate_form_endpoint('2001:db8::1', 22, data, 'second')
+        self.assertEqual(im.validate_form_endpoint('2001:db8::1', 2222, data, 'second'), 2222)
+
     def test_menu_activation_error_is_visible_and_back_works(self):
         out = io.StringIO()
         with mock.patch('builtins.input', side_effect=['5', '4', '0', '0']), \

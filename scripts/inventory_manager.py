@@ -46,6 +46,18 @@ DEPLOYMENTS = {'custom': [], 'general_linux': ['common'], 'pasarguard_node': ['c
                'port_forward': ['common', 'port_forward_nodes'], 'iran_tunnel': ['common'], 'haproxy': ['common'],
                'monitoring': ['common']}
 PERFORMANCE = ['custom', 'balanced', 'high_throughput', 'tcp_endpoint', 'forwarding', 'tunnel']
+# ISO 3166-1 alpha-2 assignments (249 entries from the iso-codes dataset).
+# Embedded to avoid dependencies or network lookups on the controller.
+COUNTRY_CODES = frozenset("""
+AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT
+BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH
+ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT
+HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS
+LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI
+NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG
+SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG
+UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW
+""".split())
 
 
 def require(condition, message):
@@ -65,6 +77,95 @@ def endpoint(address, port):
         require(bool(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?', address)), 'Invalid IP or DNS address.')
     require(type(port) is int and 1 <= port <= 65535, 'Invalid SSH port.')
     return address if port == 22 else f'[{address}]:{port}'
+
+
+def field_input(terminal, prompt, parser):
+    """Retry only the rejected field. EOF/Ctrl-C still cancel the unsaved operation."""
+    while True:
+        value = input(terminal.paint(prompt, 'cyan')).strip()
+        try:
+            return parser(value)
+        except local.BackupError as exc:
+            terminal.note(str(exc), 'red')
+
+
+def form_name(value, data):
+    require(NAME.fullmatch(value) and value.lower() not in ('localhost', 'all', 'ungrouped')
+            and not value.lower().startswith(AUTO_PREFIX), 'Invalid or reserved server name.')
+    require(value.lower() not in {n.lower() for n in data['hosts']}, 'Server name already exists (case-insensitive).')
+    require(value.lower() not in {g.lower() for g in data['groups']}, 'Server name conflicts with an inventory group.')
+    return value
+
+
+def form_address(value):
+    # A dotted all-numeric value that failed IP parsing is not a DNS hostname.
+    # Retain the existing permissive backend parser for legacy imports.
+    require(bool(value) and value.isprintable() and not any(c.isspace() for c in value), 'Invalid IP or DNS address.')
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        require(0 < len(value) <= 253 and not re.fullmatch(r'[0-9.]+', value)
+                and all(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?', label)
+                        for label in value.split('.')), 'Invalid IP or DNS address. Example: 192.0.2.10 or node.example.com.')
+    return value
+
+
+def normalized_address(value):
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return value.lower()
+
+
+def form_port(value):
+    require(bool(re.fullmatch(r'[0-9]{1,5}', str(value))), 'SSH port must be a whole number from 1 to 65535.')
+    port = int(value)
+    require(1 <= port <= 65535, 'SSH port must be between 1 and 65535.')
+    return port
+
+
+def form_country(value):
+    country = value.upper()
+    require(not value or (bool(re.fullmatch(r'[A-Za-z]{2}', value)) and country in COUNTRY_CODES),
+            'Invalid country. Use a valid ISO 3166-1 alpha-2 code (DE, FR, IR, GB, US), not a telephone code.')
+    return country
+
+
+def form_user(value):
+    require(not value or NAME.fullmatch(value), 'Invalid SSH username. Enter a username or leave blank to inherit.')
+    return value
+
+
+def form_text(value):
+    require(all(c.isprintable() for c in value), 'Use printable text only.')
+    return value
+
+
+def form_group(value, data):
+    require(bool(value) and (value in data['groups'] or GROUP.fullmatch(value))
+            and value not in ('all', 'ungrouped') and not value.startswith(AUTO_PREFIX),
+            'Invalid functional group or reserved metadata group.')
+    require(value.lower() not in {n.lower() for n in data['hosts']}, 'Group name conflicts with a server.')
+    return value
+
+
+def form_groups(value, data, default=()):
+    names = [g.strip() for g in value.split(',') if g.strip()] if value else list(default)
+    return [form_group(g, data) for g in names]
+
+
+def form_choice(value, choices, message):
+    require(value in choices, message)
+    return value
+
+
+def validate_form_endpoint(address, port, data, current_name):
+    wanted = normalized_address(address), port
+    for name, variables in data['hosts'].items():
+        if name != current_name:
+            existing = normalized_address(variables.get('ansible_host', name)), int(variables.get('ansible_port', 22))
+            require(wanted != existing, 'SSH endpoint already belongs to another server. Change the port or enter :back to change the address.')
+    return port
 
 
 def private_read(path):
@@ -395,7 +496,8 @@ class Manager:
             proc = subprocess.run(['ansible-vault', 'view', '--vault-password-file', str(self.vault_file), str(self.credentials)], capture_output=True, timeout=30)
             require(proc.returncode == 0, 'Unable to decrypt per-host credentials.')
             values = yaml.safe_load(proc.stdout)['vault_host_credentials']
-        password = getpass.getpass('Initial SSH password (blank = key-only): ')
+        print('Per-server override only. If the shared Vault password/key is correct, cancel with Ctrl-C.')
+        password = getpass.getpass('Initial SSH password (blank = key-only, not inherited): ')
         sudo = getpass.getpass('Sudo password (blank = no password): ')
         require(not any('\x00' in x or '\n' in x for x in (password, sudo)), 'Invalid password.')
         if input('Save encrypted credentials? type YES: ') != 'YES':
@@ -440,70 +542,70 @@ class Manager:
         v.setdefault('ansible_ssh_private_key_file', '~/.ssh/ansible_ssh_key')
 
     def edit(self, data, name, new=False, terminal=None):
+        terminal = terminal or ui.Terminal()
         v = data['hosts'][name]
-        def ask(key, prompt, default=''):
-            value = input(f'{prompt} [{ui.safe(v.get(key, default))}]: ').strip()
-            if value:
-                v[key] = value
-        if terminal:
-            terminal.heading('Connection', name)
+
+        def ask(key, prompt, default='', parser=form_text):
+            current = v.get(key, default)
+            def parse(value):
+                return value, parser(value or current)
+            entered, result = field_input(terminal, f'{prompt} [{ui.safe(current)}]: ', parse)
+            if entered or key in v:
+                v[key] = result
+            return result
+
+        terminal.heading('Connection', name)
         old_endpoint = endpoint(v.get('ansible_host', name), int(v.get('ansible_port', 22)))
-        ask('ansible_host', 'IP or DNS', name)
-        ask('ansible_port', 'SSH port', 22)
-        v['ansible_port'] = int(v.get('ansible_port', 22))
-        if endpoint(v.get('ansible_host', name), v['ansible_port']) != old_endpoint:
+        while True:
+            address = ask('ansible_host', 'IP or DNS', name, form_address)
+            current_port = v.get('ansible_port', 22)
+
+            def parse_port(value):
+                if value == ':back':
+                    return None
+                return validate_form_endpoint(address, form_port(value or current_port), data, name)
+
+            port = field_input(terminal, f'SSH port [{ui.safe(current_port)}] (:back = IP): ', parse_port)
+            if port is not None:
+                v['ansible_port'] = port
+                break
+        if endpoint(address, port) != old_endpoint:
             v.pop('controller_host_key', None)
         profiles = self.profiles()
-        if terminal:
-            terminal.heading('Provider & SSH profile')
-            choice = ui.pick_profile(terminal, 'Provider', profiles['provider'], v.get('server_provider', 'custom'))
-            if choice is not None:
-                v['server_provider'] = choice
-        else:
-            print('Provider choices:', ', '.join(profiles['provider']))
-            ask('server_provider', 'Provider', 'custom')
-        require(v.get('server_provider', 'custom') in profiles['provider'], 'Unknown provider profile.')
+        terminal.heading('Provider & SSH profile')
+        choice = ui.pick_profile(terminal, 'Provider', profiles['provider'], v.get('server_provider', 'custom'))
+        if choice is not None:
+            v['server_provider'] = choice
         hints = profiles['provider'][v.get('server_provider', 'custom')]
-        print('Suggested SSH users:', ', '.join(hints))
-        ask('ansible_user', 'SSH login user (blank preserves inheritance)', 'inherit')
+        terminal.note('Suggested SSH users: ' + (', '.join(hints) or 'none'), 'white')
+        ask('ansible_user', 'SSH login user (blank preserves inheritance)', '', form_user)
         if v.get('ansible_user'):
-            require(NAME.fullmatch(v['ansible_user']), 'Invalid user.')
             v['ansible_become'] = v['ansible_user'] != 'root'
-        if terminal:
-            terminal.heading('Server metadata')
-        for key, prompt in [('server_country', 'Country ISO code'), ('server_location', 'Location'), ('server_kind', 'VPS/Dedicated'),
-                            ('server_hardware', 'Hardware description'), ('server_environment', 'Environment'), ('server_pool', 'Pool'),
-                            ('server_maintenance_group', 'Maintenance group')]:
+        terminal.note('No password or private key is requested here. Leave the shared controller key and Vault defaults '
+                      'in place unless this server needs an override. Use SSH & credentials for overrides; host key pinning verifies server identity.', 'dim')
+
+        terminal.heading('Server metadata')
+        country = ask('server_country', 'Country ISO code (DE/FR/IR)', parser=form_country)
+        for key, prompt in [('server_location', 'Location'), ('server_kind', 'VPS/Dedicated (or custom label)'),
+                            ('server_hardware', 'Hardware description'), ('server_environment', 'Environment'),
+                            ('server_pool', 'Pool'), ('server_maintenance_group', 'Maintenance group')]:
             ask(key, prompt)
-        country = v.get('server_country', '')
-        require(not country or re.fullmatch(r'[A-Za-z]{2}', country), 'Country must be a two-letter code.')
-        previous = v.get('deployment_profile', 'custom')
-        if terminal:
-            terminal.heading('Deployment & performance')
-            choice = ui.pick_profile(terminal, 'Deployment profile', profiles['deployment'], previous)
-            if choice is not None:
-                v['deployment_profile'] = choice
-        else:
-            print('Deployment choices:', ', '.join(profiles['deployment']))
-            ask('deployment_profile', 'Deployment profile', previous)
+        terminal.heading('Deployment & performance')
+        choice = ui.pick_profile(terminal, 'Deployment profile', profiles['deployment'], v.get('deployment_profile', 'custom'))
+        if choice is not None:
+            v['deployment_profile'] = choice
         selected = v.get('deployment_profile', 'custom')
-        require(selected in profiles['deployment'], 'Unknown deployment profile.')
-        if terminal:
-            choice = ui.pick_profile(terminal, 'Performance profile', profiles['performance'], v.get('performance_profile', 'custom'))
-            if choice is not None:
-                v['performance_profile'] = choice
-        else:
-            print('Performance choices:', ', '.join(profiles['performance']))
-            ask('performance_profile', 'Performance profile', 'custom')
-        require(v.get('performance_profile', 'custom') in profiles['performance'], 'Unknown performance profile.')
+        choice = ui.pick_profile(terminal, 'Performance profile', profiles['performance'], v.get('performance_profile', 'custom'))
+        if choice is not None:
+            v['performance_profile'] = choice
         current = [g for g in memberships(data, name) if not g.startswith(AUTO_PREFIX)]
         suggested = sorted(set(current) | set(profiles['deployment'][selected]))
-        if terminal:
-            terminal.heading('Functional groups')
-            terminal.note('Existing groups: ' + ', '.join(g for g in sorted(data['groups']) if not g.startswith(AUTO_PREFIX)))
-        text = input('Functional groups, comma separated [' + ','.join(suggested) + ']: ').strip()
-        set_groups(data, name, [g.strip() for g in text.split(',') if g.strip()] if text else suggested)
-        if country.upper() == 'IR' or selected == 'iran_tunnel':
+        terminal.heading('Functional groups')
+        terminal.note('Existing groups: ' + ', '.join(g for g in sorted(data['groups']) if not g.startswith(AUTO_PREFIX)))
+        groups = field_input(terminal, 'Functional groups, comma separated [' + ','.join(suggested) + ']: ',
+                             lambda value: form_groups(value, data, suggested))
+        set_groups(data, name, groups)
+        if country == 'IR' or selected == 'iran_tunnel':
             v['iran_ip_block_enabled'] = False
         if new and 'ansible_host' not in v:
             v['ansible_host'] = name
@@ -644,18 +746,25 @@ class Manager:
         if option == '11':
             ui.show_profiles(terminal, self.profiles())
             terminal.note(f'Custom profile file: {self.custom}')
-            kind = input('Create custom provider/deployment/performance (blank = back): ').strip()
+            kind = field_input(terminal, 'Create custom provider/deployment/performance (blank = back): ',
+                               lambda value: form_choice(value, ('', 'provider', 'deployment', 'performance'), 'Unknown profile type.'))
             if kind:
-                require(kind in ('provider', 'deployment', 'performance'), 'Unknown profile type.')
-                name = input('Profile name: ').strip()
-                require(GROUP.fullmatch(name) and name not in self.profiles()[kind], 'Invalid or duplicate profile name.')
+                def profile_name(value):
+                    require(GROUP.fullmatch(value) and value not in self.profiles()[kind], 'Invalid or duplicate profile name.')
+                    return value
+                name = field_input(terminal, 'Profile name: ', profile_name)
                 extra = yaml.safe_load(private_read(self.custom)) if self.custom.exists() else {'provider': {}, 'deployment': {}, 'performance': []}
                 if kind == 'performance':
                     extra[kind].append(name)
                 else:
-                    members = [x.strip() for x in input('Comma-separated SSH usernames / functional groups: ').split(',') if x.strip()]
-                    require(all((NAME if kind == 'provider' else GROUP).fullmatch(x) for x in members), 'Invalid profile member.')
-                    extra[kind][name] = members
+                    def profile_members(value):
+                        members = [x.strip() for x in value.split(',') if x.strip()]
+                        if kind == 'provider':
+                            return [form_user(member) for member in members]
+                        require(all(GROUP.fullmatch(member) and member not in ('all', 'ungrouped')
+                                    and not member.startswith(AUTO_PREFIX) for member in members), 'Invalid or reserved profile group.')
+                        return members
+                    extra[kind][name] = field_input(terminal, 'Comma-separated SSH usernames / functional groups: ', profile_members)
                 local.atomic_bytes(self.custom, yaml.safe_dump(extra).encode(), 0o600)
                 terminal.note('Custom profile saved.', 'green')
             return
@@ -679,31 +788,42 @@ class Manager:
             source = Path(input('CSV file (name,ip,port,provider,country,groups): ').strip())
             local.require_regular(source)
             with source.open(newline='') as stream:
-                for row in csv.DictReader(stream):
-                    require(set(row) == {'name','ip','port','provider','country','groups'}, 'Unexpected CSV columns.')
-                    n = row['name']; require(n not in data['hosts'], 'Duplicate server name.')
-                    require(row['provider'] in self.profiles()['provider'], 'Unknown provider.')
-                    data['hosts'][n] = {'server_id': uuid.uuid4().hex, 'ansible_host': row['ip'], 'ansible_port': int(row['port'] or 22),
-                                        'server_provider': row['provider'], 'server_country': row['country']}
-                    set_groups(data, n, [g for g in row['groups'].split(';') if g])
-                    if row['country'].upper() == 'IR':
-                        data['hosts'][n]['iran_ip_block_enabled'] = False
+                reader = csv.DictReader(stream)
+                columns = {'name', 'ip', 'port', 'provider', 'country', 'groups'}
+                require(reader.fieldnames and len(reader.fieldnames) == len(columns)
+                        and set(reader.fieldnames) == columns, 'Unexpected CSV columns.')
+                profiles = self.profiles()
+                for row in reader:
+                    try:
+                        require(set(row) == columns and all(isinstance(value, str) for value in row.values()),
+                                'Missing or unexpected CSV fields.')
+                        n = form_name(row['name'].strip(), data)
+                        address = form_address(row['ip'].strip())
+                        port = validate_form_endpoint(address, form_port(row['port'].strip() or '22'), data, n)
+                        provider = form_choice(row['provider'].strip(), profiles['provider'], 'Unknown provider.')
+                        country = form_country(row['country'].strip())
+                        data['hosts'][n] = {'server_id': uuid.uuid4().hex, 'ansible_host': address, 'ansible_port': port,
+                                            'server_provider': provider, 'server_country': country}
+                        set_groups(data, n, [form_group(g.strip(), data) for g in row['groups'].split(';') if g.strip()])
+                        if country == 'IR':
+                            data['hosts'][n]['iran_ip_block_enabled'] = False
+                    except local.BackupError as exc:
+                        raise local.BackupError(f'CSV line {reader.line_num}: {exc}') from None
             print('Candidate host count:', len(data['hosts']))
         elif option == '13':
             names = ui.select_host(terminal, data, multiple=True)
             if names is None:
                 return
             require(all(n in data['hosts'] for n in names), 'Unknown server.')
-            g = input('Add or remove group name: ').strip()
-            require(not g.startswith(AUTO_PREFIX), 'Metadata groups are generated.')
-            action = input('add/remove: ').strip()
-            require(action in ('add', 'remove'), 'Invalid action.')
+            g = field_input(terminal, 'Add or remove group name: ', lambda value: form_group(value, data))
+            action = field_input(terminal, 'add/remove: ', lambda value: form_choice(value, ('add', 'remove'), 'Choose add or remove.'))
             for n in names:
                 present = set(memberships(data, n))
                 present.add(g) if action == 'add' else present.discard(g)
                 set_groups(data, n, sorted(present))
         elif option in ('3','4','5','6','7','8','14','15'):
-            name = input('New server name (0 = back): ').strip() if option == '3' else ui.select_host(terminal, data)
+            name = field_input(terminal, 'New server name (0 = back): ',
+                               lambda value: value if value == '0' else form_name(value, data)) if option == '3' else ui.select_host(terminal, data)
             if name is None or (option == '3' and name == '0'):
                 return
             require(NAME.fullmatch(name), 'Invalid server name.')
@@ -725,7 +845,7 @@ class Manager:
                     v = data['hosts'].pop(name)
                     set_groups(data, name, [])
                     if option == '5':
-                        new = input('New name: ').strip(); require(NAME.fullmatch(new) and new not in data['hosts'], 'Invalid or duplicate name.')
+                        new = field_input(terminal, 'New name: ', lambda value: form_name(value, data))
                         v.setdefault('ansible_host', name)
                         data['hosts'][new] = v
                         set_groups(data, new, groups)
