@@ -68,8 +68,8 @@ PAGES = {
     ],
     'SSH & credentials': [
         ('1', 'Pin SSH host key', 'Verify identity against the provider console', 'green', '7'),
-        ('2', 'Encrypted credentials', 'Save initial SSH and sudo passwords in Vault', 'yellow', '8'),
-        ('3', 'Import SSH login key', 'Import an existing operator-owned key', 'yellow', '14'),
+        ('2', 'Encrypted credentials', 'Override shared SSH/sudo passwords in Vault', 'yellow', '8'),
+        ('3', 'Import SSH login key', 'Override the shared login key', 'yellow', '14'),
     ],
     'Import & migration': [
         ('1', 'Import classic INI', 'Create a staged YAML inventory', 'green', '2'),
@@ -252,19 +252,26 @@ def host_table(ui, data, names):
 def select_host(ui, data, *, multiple=False):
     names = matching_hosts(data)
     host_table(ui, data, names)
-    answer = input('Server numbers or names, comma separated (0 = back): ' if multiple
-                   else 'Server number or name (0 = back): ').strip()
-    if answer == '0':
+    if not names:
+        ui.note('No servers to select.', 'yellow')
         return None
-    selected = []
-    for token in answer.split(',') if multiple else [answer]:
-        token = token.strip()
-        if token not in names and token.isascii() and token.isdigit() and len(token) < 10:
-            number = int(token)
-            if 1 <= number <= len(names):
-                token = names[number - 1]
-        selected.append(token)
-    return selected if multiple else selected[0]
+    while True:
+        answer = input('Server numbers or names, comma separated (0 = back): ' if multiple
+                       else 'Server number or name (0 = back): ').strip()
+        if answer == '0':
+            return None
+        selected = []
+        for token in answer.split(',') if multiple else [answer]:
+            token = token.strip()
+            if token not in names and token.isascii() and token.isdigit() and len(token) < 10:
+                number = int(token)
+                if 1 <= number <= len(names):
+                    token = names[number - 1]
+            selected.append(token)
+        if all(token in names for token in selected):
+            return list(dict.fromkeys(selected)) if multiple else selected[0]
+        ui.note('Unknown server selection. Choose a displayed number or name (0 = back).', 'red')
+
 
 
 def show_profiles(ui, profiles):
@@ -292,10 +299,16 @@ def pick_profile(ui, label, choices, default):
         extra = ', '.join(choices[name]) if isinstance(choices, dict) else ''
         print(ui.paint(f' [{i}] ', 'bold') + ui.paint(name, 'cyan') +
               (('  ' + ui.paint(extra, 'dim')) if extra else ''))
-    answer = input(f'{label} [{safe(default)}] (number or name): ').strip()
-    if answer.isascii() and answer.isdigit() and len(answer) < 10 and 1 <= int(answer) <= len(names):
-        return names[int(answer) - 1]
-    return answer or None
+    while True:
+        answer = input(f'{label} [{safe(default)}] (number or name): ').strip()
+        if not answer and default in names:
+            return None
+        if answer in names:
+            return answer
+        if answer.isascii() and answer.isdigit() and len(answer) < 10 and 1 <= int(answer) <= len(names):
+            return names[int(answer) - 1]
+        ui.note(f'Invalid {label.lower()}. Choose a listed number or name.', 'red')
+
 
 
 def help_page(ui, directory, vault_file):
