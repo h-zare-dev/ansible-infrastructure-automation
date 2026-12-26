@@ -6,7 +6,6 @@ from pathlib import Path
 import platform
 import re
 import shutil
-import shlex
 import sys
 import textwrap
 import unicodedata
@@ -104,7 +103,6 @@ HOME = [
     ('3', 'Groups & profiles', 'Browse and organize server groups', 'magenta', 'Groups & profiles'),
     ('4', 'SSH & credentials', 'Host trust, Vault and login keys', 'yellow', 'SSH & credentials'),
     ('5', 'Import & migration', 'INI, YAML, CSV and inventory selection', 'blue', 'Import & migration'),
-    ('6', 'Help & commands', 'Workflow, examples and safety notes', 'cyan', 'help'),
 ]
 
 
@@ -442,24 +440,3 @@ def pick_profiles(ui, choices, defaults):
             ui.note('Choose at most one profile from each category; omitted categories keep their defaults.', 'red')
             continue
         return {**defaults, **selected}
-
-
-def help_page(ui, directory, vault_file):
-    command = ('python3 scripts/inventory_manager.py --inventory-dir ' + shlex.quote(str(directory)) +
-               ' --vault-password-file ' + shlex.quote(str(vault_file)))
-    ui.heading('First-time migration')
-    ui.note('1. Import classic INI (or use your existing staged YAML). 2. Review servers and groups. '
-            '3. Select monitoring alone in Add/Edit server for monitoring-only; manual verification is optional. 4. Validate and activate explicitly.', 'white')
-    ui.heading('Commands from the repository root')
-    for example in (command + ' menu', command + ' validate', command + ' path',
-                    'export ANSIBLE_INVENTORY="$(' + command + ' path)"',
-                    'ansible-inventory --graph'):
-        # Shell wraps naturally; avoid introducing literal newlines into commands.
-        print(ui.paint(example, 'green'))
-    ui.heading('Safety')
-    ui.note('This manager operates on local inventory only; it never connects to managed servers. '
-            'Activation changes the selection marker, not your shell environment. Use the export command '
-            'in the correct inventory context before running playbooks. Classic is still supported. '
-            'Credentials stay in Vault; no provider servers are deleted. Monitoring-only records are not Ansible hosts; '
-            'run playbooks/operations/monitoring-targets.yml to update Prometheus targets on the controller.', 'white')
-    ui.note('Full guide: docs/infrastructure-foundation.md')

@@ -753,16 +753,18 @@ class InventoryTests(unittest.TestCase):
         before = self.manager.managed.read_bytes()
         out = io.StringIO()
         with mock.patch('builtins.input', side_effect=['1', '/', 'node-02', '1', '0',
-                                                        '3', '1', '0', '6', '0']), \
+                                                        '3', '1', '0', '0']), \
              mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
             self.manager.menu()
         value = out.getvalue()
         for label in ('Ansible Inventory Manager', ui.project_version(ROOT), 'Ansible core',
                       'Staged; not selected', '1 of 4 servers', 'Server details',
-                      'Direct groups', 'Browse groups', 'Help & commands',
+                      'Direct groups', 'Browse groups',
                       str(self.directory)):
             self.assertIn(label, value)
         self.assertNotIn('\x1b[', value)
+        self.assertNotIn('Help & commands', value)
+        self.assertEqual([item[0] for item in ui.HOME], ['1', '2', '3', '4', '5'])
         self.assertEqual(self.manager.managed.read_bytes(), before)
         self.assertFalse(self.manager.active.exists())
 
@@ -892,6 +894,19 @@ class InventoryTests(unittest.TestCase):
              mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
             self.manager.menu()
         self.assertIn('Selection unchanged', out.getvalue())
+        self.assertFalse(self.manager.active.exists())
+
+    def test_menu_activation_and_classic_point_to_readme(self):
+        out = io.StringIO()
+        with mock.patch('builtins.input', side_effect=['5', '4', 'y', '5', 'y', '0', '0']), \
+             mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
+            self.manager.menu()
+        value = out.getvalue()
+        self.assertIn('Managed YAML selected.', value)
+        self.assertIn('Classic INI selected.', value)
+        self.assertGreaterEqual(value.count('README.md'), 2)
+        self.assertIn('ANSIBLE_INVENTORY', value)
+        self.assertNotIn('Help & commands', value)
         self.assertFalse(self.manager.active.exists())
 
     def test_menu_status_detects_legacy_drift_without_mutation(self):

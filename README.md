@@ -2,7 +2,7 @@
 
 [Controller roadmap](docs/controller-roadmap.md) · [Optional Prometheus discovery contract](docs/discovery-v1.md) — proposed designs.
 
-[Infrastructure Foundation (v1.6.0)](docs/infrastructure-foundation.md) — read-only Audit, staged SSH trust, encrypted recovery and interactive Inventory Manager.
+[Infrastructure Foundation (v1.6.0)](docs/infrastructure-foundation.md) — read-only Audit, staged SSH trust and encrypted recovery. · [Inventory Manager — complete user guide](#inventory-manager).
 
 Production-oriented Ansible project for provisioning, securing, monitoring, and operating a multi-node Linux infrastructure.
 
@@ -308,8 +308,8 @@ Use the correct connection variables for the environment.
 ### Step 2 — Bootstrap the server and controller access
 
 **New: inventory-wide Auto Bootstrap (no new group required).** Add fresh
-servers directly to their existing functional groups in private
-`inventory/hosts.ini`. Previously managed servers have already been marked;
+servers to their functional groups in the [Inventory Manager](#inventory-manager)
+when using managed YAML, or directly in private `inventory/hosts.ini` in Classic mode. Previously managed servers have already been marked;
 use a single command to discover and bootstrap only
 positively identified fresh machines, including preauthorized SSH-key-only hosts whose official Ansible public key matches their authorized key:
 
@@ -338,7 +338,7 @@ ansible-playbook playbooks/bootstrap.yml \
   -e bootstrap_host=node-01
 ```
 
-`bootstrap.yml` targets `bootstrap_host`. Its first play disables fact gathering and runs `controller_known_hosts` entirely on localhost, before any SSH connection to the server. **Every legacy manual bootstrap clears the complete contents** of `controller_known_hosts_path` (by default the Ansible controller process user's `~/.ssh/known_hosts`) with mode `0600`. Pinned managed inventory skips this reset; see [SSH trust migration](docs/infrastructure-foundation.md). This includes all hostnames, IPs, ports and hashed entries, including fingerprints for unrelated servers. If the file does not exist, the role creates an empty file and the private `~/.ssh` directory as necessary. It does not delete the controller's SSH config, private keys, or any server's authorized keys.
+`bootstrap.yml` targets `bootstrap_host`. Its first play disables fact gathering and runs `controller_known_hosts` entirely on localhost, before any SSH connection to the server. **Every legacy manual bootstrap clears the complete contents** of `controller_known_hosts_path` (by default the Ansible controller process user's `~/.ssh/known_hosts`) with mode `0600`. Managed inventory with automatic or verified SSH trust skips this reset; see [SSH trust migration](docs/infrastructure-foundation.md). This includes all hostnames, IPs, ports and hashed entries, including fingerprints for unrelated servers. If the file does not exist, the role creates an empty file and the private `~/.ssh` directory as necessary. It does not delete the controller's SSH config, private keys, or any server's authorized keys.
 
 **Security tradeoff:** Emptying `known_hosts` discards prior host-key trust for *every* connection made by that controller user. Verify newly presented server host-key fingerprints through an independent trusted channel before accepting them. The `ansible.cfg` currently disables Ansible's `host_key_checking`, which further reduces its ability to detect impersonation; this reset does not restore that protection. Running Ansible as root resets `/root/.ssh/known_hosts`, not `/home/hossein/.ssh/known_hosts`. Use an explicit `controller_known_hosts_path` only if a different controller-user file is intended.
 
@@ -720,13 +720,13 @@ It also generates Prometheus file-service-discovery targets dynamically from the
 This keeps monitoring discovery aligned with infrastructure state rather than requiring a second manually maintained server list.
 
 In managed YAML, independently administered servers can be registered as
-[monitoring-only records](docs/infrastructure-foundation.md#monitoring-only-servers).
+[monitoring-only records](#monitoring-only-servers).
 They remain in the Inventory Manager and Prometheus targets, but are never
 Ansible execution hosts and do not require SSH credentials or pins. Select the numbered monitoring group alone in the normal Add/Edit wizard (or bulk group membership). Manual pins are optional for managed YAML; otherwise OpenSSH records the first observed identity and rejects unexpected key changes. Refresh the
 target file without SSH or remote provisioning:
 
 ```bash
-export ANSIBLE_INVENTORY="$(python3 scripts/inventory_manager.py path)"
+# First select and verify the inventory as shown in the Inventory Manager guide.
 ansible-playbook playbooks/operations/monitoring-targets.yml
 ```
 
@@ -897,6 +897,257 @@ Current groups include:
 Production inventory values are intentionally excluded from the public repository.
 
 Real provider names, addresses, infrastructure details, and credentials should remain in the ignored local inventory.
+
+## Inventory Manager
+
+The interactive Inventory Manager (v1.6.0) is an optional local interface for
+organizing your Ansible inventory. It never SSHes into servers, installs
+software, or deletes provider resources. Classic INI remains supported; managed
+YAML adds structured profiles, named SSH keys, encrypted per-server credentials,
+and a monitoring-only catalog. No Telegram bot is required.
+
+### Open the manager
+
+From the repository root on the Ansible controller, with Ansible installed:
+
+```bash
+python3 scripts/inventory_manager.py menu
+```
+
+To use a separate inventory directory (including an existing staged migration),
+set the paths below once per shell. Use the actual directory containing your
+private `hosts.ini`, adjacent variables and existing managed YAML, not a new
+empty directory. The Vault password file is optional for inventories that do
+not require encrypted variables; change its path if your controller uses a
+non-default location.
+
+```bash
+INVENTORY_DIR="$PWD/inventory"  # or /path/to/existing/migration
+VAULT_PASSWORD_FILE="$HOME/.ansible/vault_pass"
+inventory_manager() {
+  python3 scripts/inventory_manager.py \
+    --inventory-dir "$INVENTORY_DIR" \
+    --vault-password-file "$VAULT_PASSWORD_FILE" "$@"
+}
+inventory_manager menu
+```
+
+### Migrate from INI to YAML
+
+1. Verify a recent encrypted controller backup using the existing
+   [backup workflow](#playbook-quick-reference). Stop other inventory edits and
+   deployments during migration.
+2. Open **5 — Import & migration > 1 — Import classic INI** once. The manager
+   creates `hosts.managed.yml`, checks equivalent Ansible host/group variables,
+   and leaves the original INI unchanged. If staged YAML already exists, skip
+   import and continue with the same inventory directory. Do not copy only the
+   YAML away from its associated private files and manager state.
+3. Review the server list, functional groups, and authentication. Use
+   **Manage servers > Edit server / IP** to correct metadata or select
+   `monitoring` alone for independently administered servers. Manual SSH host
+   key verification is optional.
+4. Open **5 — Import & migration > 3 — Validate managed YAML**. Resolve any
+   validation errors before proceeding.
+5. Open **5 — Import & migration > 4 — Activate managed YAML** and press `y`.
+   Existing verified identities are retained; other managed hosts use automatic
+   first-use SSH trust. A missing manual pin does not block activation.
+6. Exit with `0` and select the active inventory in your shell as shown below.
+
+### Select the active inventory in Ansible
+
+Activation changes the local selection marker, **not** the environment of the
+shell that launched the manager. Run these commands after activation, after
+switching to Classic, and in each new shell, using the same function and paths
+from [Open the manager](#open-the-manager) above:
+
+```bash
+selected_inventory="$(inventory_manager path)" &&
+  test -n "$selected_inventory" &&
+  export ANSIBLE_INVENTORY="$selected_inventory" &&
+  ansible-inventory --vault-password-file "$VAULT_PASSWORD_FILE" --graph
+```
+
+If your inventory does not use Vault, omit `--vault-password-file` from the last
+command. Stop if any command fails; do not run playbooks using a stale selection.
+Confirm the selected path (`printf '%s\n' "$ANSIBLE_INVENTORY"`) and expected
+host graph. With no explicit selection Ansible still defaults to Classic
+`inventory/hosts.ini`. Preview targets before deploying:
+
+```bash
+ansible-playbook --vault-password-file "$VAULT_PASSWORD_FILE" \
+  playbooks/site.yml --limit node-01,node-02 --list-hosts
+```
+
+To return to Classic, select **5 — Import & migration > 5 — Switch to Classic**,
+confirm `y`, then repeat shell selection with `inventory_manager path`. Classic
+has no monitoring-only exclusion. Do not switch to Classic to bypass an SSH
+identity mismatch. Do not edit the frozen source INI during managed operation.
+
+### Main menu reference
+
+| Menu | Submenus and purpose |
+| --- | --- |
+| **1 — List / search servers** | View server metadata, groups, address and port separately; enter a number or name for details, `/` to search. |
+| **2 — Manage servers** | 1 Add server; 2 Edit server / IP; 3 Rename server; 4 Remove server; 5 Replace server. |
+| **3 — Groups & profiles** | 1 Browse groups; 2 Manage profiles; 3 Bulk group membership. |
+| **4 — SSH & credentials** | 1 SSH Key Management; 2 SSH Trust Management. |
+| **5 — Import & migration** | 1 Import classic INI; 2 Bulk CSV import; 3 Validate managed YAML; 4 Activate managed YAML; 5 Switch to Classic. |
+| **0 — Back / Exit** | Return to the parent menu or exit from the main menu. |
+
+Use the displayed numbers. Server and group selections support comma-separated
+numbers where prompted, for example `1,3,5`. Changes are previewed; `y` commits,
+while `n` or Enter cancels (`[y/N]`). Invalid fields are re-prompted immediately.
+Ctrl-C cancels unsaved work. The dashboard shows local controller information,
+project source version separately from Ansible core, and inventory status;
+it does not indicate live server health. `NO_COLOR=1` disables colors.
+
+### Add and edit servers
+
+Open **2 — Manage servers > 1 — Add server** (or **2 — Edit server / IP**).
+Follow the numbered selections at each step:
+
+1. Enter a unique server name and address (IP or DNS), then select the provider.
+2. Accept or change country (`DE` by default), location (`Germany` when country
+   is DE), and type (`VPS` by default). Use a two-letter ISO country such as
+   `FR` or `IR`, not a calling code. Existing entries keep their values.
+3. Choose environment and select deployment, performance and maintenance
+   profiles from the numbered lists. Choose at most one per profile category;
+   omitted categories keep their defaults.
+4. Select functional groups by comma-separated numbers or names. Accept the
+   suggested/current groups with Enter; use `:none` to clear them. The
+   deployment profile suggests groups, but the selected memberships determine
+   playbook targeting. Provider alone does not determine SSH user or role.
+5. Optionally enter hardware description and pool. For SSH-managed entries,
+   enter SSH port (default 22), login user or inherited default, and select
+   authentication. Monitoring-only entries skip these SSH questions.
+6. Review the summary and confirm with `y`.
+
+| Field | Purpose / examples |
+| --- | --- |
+| Provider | SSH username suggestions, e.g. `hetzner`, `aws`, `ovh`; no live auto-detection. |
+| Deployment | Intended server function; `pasarguard_node` suggests `common,pasarguard_nodes,abuse_protected`, `port_forward` suggests `common,port_forward_nodes`. Review these before accepting. |
+| Performance | Workload label such as `balanced`, `forwarding`, or `tunnel`; does not apply Optimize settings by itself. |
+| Maintenance | A selection label such as `batch_1`, `batch_2`, `manual`; does not schedule or run maintenance. |
+| Environment | `production`, `development`, `staging`, `test`, or a custom label. |
+| Pool | Optional logical traffic/capacity cluster, e.g. `pool-1`. |
+| Hardware | Optional description, e.g. `8 cores / 16 GB`. |
+
+Edit IP and Rename preserve the stable server ID. Use **Replace server** for a
+rebuilt or genuinely replaced machine; this starts a new logical identity and
+requires reviewing credentials and trust. Use **Remove server** to remove its
+inventory record, not to delete the actual server.
+
+### Groups and profiles
+
+Use **3 — Groups & profiles** to browse groups, create custom profiles or edit
+deployment group suggestions. Editing a profile does not silently change
+existing group memberships. For multiple entries choose **Bulk group membership**,
+select server numbers, choose Add or Remove, select group numbers, and confirm.
+Derived `meta_provider_*`, `meta_country_*`, `meta_location_*`, `meta_kind_*`,
+`meta_deployment_*`, `meta_performance_*`, `meta_env_*`, `meta_pool_*` and
+`meta_maintenance_*` groups support Ansible targeting and are reserved by the
+manager; they are not manually assigned functional groups.
+
+### SSH authentication and keys
+
+Choose authentication during Add/Edit, not in a separate server credential menu:
+
+- **Password:** press Enter at the hidden password prompt to use the shared
+  Vault credential, or enter the server-specific password. Select the sudo
+  credential separately if needed for a non-root/inherited user. Server-specific
+  credentials are encrypted in Vault, never written in plaintext to YAML.
+- **SSH key:** choose the shared controller key/configuration or a saved named
+  key. Auto Bootstrap does not use a password fallback for this selection.
+  Select passwordless sudo explicitly if appropriate.
+- **Edit:** accept the existing authentication to preserve it unchanged.
+
+Register reusable keys in **4 — SSH & credentials > 1 — SSH Key Management**:
+
+| Option | Action |
+| --- | --- |
+| 1 — Import SSH Key | Enter a reusable label and path to an existing private login key on the controller, not its `.pub` file. The supported key is operator-owned and usable without a passphrase; the registered copy is stored privately with mode 0600. |
+| 2 — Rename SSH Key | Change the label and its managed assignments without changing the key. |
+| 3 — Replace SSH Key | After authorizing the new public key on the affected servers and backing up the old key, replace the local copy. Does not grant remote access or test the new key. |
+| 4 — Remove SSH Key | Remove an unused registered copy; an assigned or referenced key cannot be removed. The original source file is untouched. |
+
+Keep private keys, real inventory, and Vault files out of Git. Use format-3
+encrypted backups for managed inventory and registered key copies. The shared
+controller login key remains separate from this named registry.
+
+### SSH trust and rebuilt servers
+
+**4 — SSH & credentials > 2 — SSH Trust Management** contains:
+
+- **1 — Automatic Trust (Default):** read-only policy and status view. Automatic
+  trust records the first host identity seen by SSH and rejects unexpected
+  changes afterward. The first observation is not independently authenticated.
+- **2 — Manual Verification (Advanced):** optional **Verify Single Server**
+  with a provider-console verified public host key, or **Import Verified Host
+  Keys** from an independently trusted OpenSSH known_hosts file. Do not treat
+  an unverified scan as a verified identity.
+
+`AUTOMATIC` means the managed first-use policy is set; `VERIFIED` means a manually
+verified identity is recorded; `PENDING` is a staged entry without a managed
+trust policy; `MONITORING` means the entry has no SSH target. None of these
+statuses is a live connectivity test. Login keys prove who you are to the
+server; host keys prove the server's identity to you.
+
+If a known identity changes unexpectedly, stop and verify why. For a known
+rebuild/replacement, select **Replace server** after independently confirming
+the replacement and review the credentials. Do not delete the entire known_hosts
+file or bypass a mismatch. A mere IP edit keeps the identity and existing trust.
+See [technical SSH trust details](docs/infrastructure-foundation.md).
+
+### Monitoring-only servers
+
+In the normal Add/Edit flow select the **`monitoring` functional group alone**,
+not just the deployment profile named monitoring. This stores the record in the
+managed YAML catalog rather than in the Ansible host graph. It needs no SSH
+credentials or pin and is excluded even from `all` Ansible executions. It is
+still visible in the Inventory Manager and included in Prometheus discovery.
+To return it to managed status, Edit the server, choose execution groups, and
+review its authentication. If a legacy real group already uses the name
+`monitoring`, resolve that conflict before using the reserved catalog group.
+
+After selecting and verifying the managed inventory in your shell, refresh
+Prometheus targets using the controller-only playbook:
+
+```bash
+ansible-playbook --vault-password-file "$VAULT_PASSWORD_FILE" \
+  playbooks/operations/monitoring-targets.yml
+```
+
+The independent server must already expose Node Exporter (default port 9100)
+to Prometheus. This playbook does not configure it or change its firewall.
+Classic INI does not apply the monitoring-only exclusion.
+
+### Bulk CSV import and noninteractive commands
+
+Use **5 — Import & migration > 2 — Bulk CSV import** with a local CSV containing
+exactly the following columns. Use semicolons between functional groups:
+
+```csv
+name,ip,port,provider,country,groups
+node-demo,192.0.2.40,22,hetzner,DE,common;pasarguard_nodes
+external-demo,192.0.2.41,22,custom,DE,monitoring
+```
+
+CSV contains non-secret metadata only. An invalid row rejects the entire batch;
+review authentication and metadata afterward. The CLI works independently of the
+interactive interface using the shell function defined above:
+
+```bash
+inventory_manager import    # one-time INI migration only
+inventory_manager validate  # local validation
+inventory_manager path      # print selected inventory path
+inventory_manager menu      # interactive interface
+```
+
+For remote operations, use standard Ansible commands after verifying inventory
+selection. Review the [Playbook Quick Reference](#playbook-quick-reference) for
+Bootstrap, Site, Optimize, Audit, firewall controls, updates and backup/recovery.
+The [Infrastructure Foundation technical guide](docs/infrastructure-foundation.md)
+explains validation, trust, migration and recovery internals.
 
 ---
 

@@ -1413,9 +1413,7 @@ class Manager:
                     continue
                 item = next(item for item in (ui.HOME if page is None else ui.PAGES[page]) if item[4] == action)
                 terminal.page(item[1], version, item[2])
-                if action == 'help':
-                    ui.help_page(terminal, self.directory, self.vault_file)
-                elif action == '1':
+                if action == '1':
                     self.browse_servers(terminal, version)
                     continue
                 elif action == 'groups':
@@ -1518,7 +1516,7 @@ class Manager:
         if option == '10':
             if confirm(terminal, 'Switch selection to legacy INI? Monitoring-only exclusions apply only to managed YAML.'):
                 self.active.unlink(missing_ok=True)
-                terminal.note('Classic INI selected. Update ANSIBLE_INVENTORY in your shell.', 'green')
+                terminal.note('Classic INI selected. Set ANSIBLE_INVENTORY as described in README.md (Inventory Manager).', 'green')
             else:
                 terminal.note('Selection unchanged.', 'yellow')
             return
@@ -1579,7 +1577,7 @@ class Manager:
                 enable_automatic_trust(data)
                 self.commit(data, revision)
                 local.atomic_bytes(self.active, b'managed\n', 0o600)
-                terminal.note('Managed YAML selected. Update ANSIBLE_INVENTORY in your shell using Help & commands.', 'green')
+                terminal.note('Managed YAML selected. Set ANSIBLE_INVENTORY as described in README.md (Inventory Manager).', 'green')
             else:
                 terminal.note('Selection unchanged.', 'yellow')
             return
