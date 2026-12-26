@@ -6,6 +6,14 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in Automatic Inventory Selection under Inventory Tools: ordinary Ansible
+  commands use the selected Classic or managed YAML inventory across new
+  sessions. Validate managed state before execution, preserve explicit
+  inventory overrides, and include the private selector setting in encrypted
+  controller backups. No shell startup changes or recurring exports.
+
 ## [1.6.0] - 2026-12-26
 
 Combined A0/A1/A2 Infrastructure Foundation (planned 1.4, 1.5 and 1.6

@@ -232,8 +232,15 @@ def parse_inventory(path):
     from ansible.parsing.dataloader import DataLoader
     from ansible.inventory.manager import InventoryManager
     from ansible import constants as C
-    C.INVENTORY_ENABLED = ['ini', 'yaml']
-    inv = InventoryManager(loader=DataLoader(), sources=[str(path)])
+    from ansible.errors import AnsibleError
+    enabled = C.INVENTORY_ENABLED
+    try:
+        C.INVENTORY_ENABLED = ['ini', 'yaml']
+        inv = InventoryManager(loader=DataLoader(), sources=[str(path)])
+    except AnsibleError:
+        raise local.BackupError('Ansible did not parse the inventory.') from None
+    finally:
+        C.INVENTORY_ENABLED = enabled
     require(inv._inventory.processed_sources, 'Ansible did not parse the inventory.')
     hosts = {name: {k: v for k, v in host.vars.items() if k not in ('inventory_file', 'inventory_dir')}
              for name, host in inv.hosts.items()}
@@ -641,6 +648,8 @@ class Manager:
         self.managed = self.directory / 'hosts.managed.yml'
         self.source = self.state / 'source.sha256'
         self.active = self.state / 'active'
+        self.selector = self.state / 'default-selector.json'
+        self.selector_config = self.directory / 'controller_inventory.yml'
         self.known = self.state / 'known_hosts'
         self.auto_known = self.state / 'auto_known_hosts'
         self.credentials = self.directory / 'group_vars/all/host_credentials.yml'
@@ -964,8 +973,67 @@ class Manager:
         local.atomic_bytes(self.managed, blob, 0o600)
         print(f'Imported {len(data["hosts"])} hosts. Legacy inventory remains active.')
 
+    def default_selection(self):
+        if not self.selector.exists() and not self.selector.is_symlink():
+            return None
+        try:
+            settings = json.loads(private_read(self.selector))
+        except ValueError:
+            raise local.BackupError('Invalid automatic inventory selector.') from None
+        require(isinstance(settings, dict) and set(settings) == {'mode', 'vault_password_file'}
+                and settings['mode'] == 'automatic', 'Invalid automatic inventory selector.')
+        vault = settings['vault_password_file']
+        require(vault is None or (isinstance(vault, str) and Path(vault).is_absolute()
+                and not any(ord(c) < 32 for c in vault)), 'Invalid selector Vault password file path.')
+        return {'mode': 'automatic', 'vault_password_file': Path(vault) if vault else self.vault_file}
+
+    def selector_status(self):
+        try:
+            mode = 'Enabled — follows selected mode' if self.default_selection() else 'Disabled — Classic default'
+        except (local.BackupError, OSError, ValueError, TypeError):
+            mode = 'Invalid — review Inventory Tools'
+        return [('Automatic selector', mode)] + (
+            [('Environment override', 'ANSIBLE_INVENTORY is set; unset to use selector')]
+            if os.environ.get('ANSIBLE_INVENTORY') else [])
+
+    def manage_default_selection(self, terminal):
+        local.require_regular(self.selector_config)
+        if self.selector.exists() or self.selector.is_symlink():
+            terminal.note('Disabling returns normal Ansible commands to Classic INI. '
+                          'Managed changes and monitoring-only exclusions will not apply.', 'yellow')
+            if confirm(terminal, 'Disable automatic inventory selection?'):
+                self.selector.unlink()
+                terminal.note('Automatic inventory selection disabled.', 'green')
+            return
+        terminal.note('Normal Ansible commands will follow Classic/Managed YAML selection '
+                      'in this checkout, including in new login sessions.')
+        terminal.note('Explicit -i and ANSIBLE_INVENTORY still override the default.')
+        selected = self.active_path()
+        require(selected.is_file(), 'Selected inventory is missing.')
+        if confirm(terminal, f'Enable automatic inventory selection ({selected.name})?'):
+            default_vault = Path.home() / '.ansible/vault_pass'
+            settings = {'mode': 'automatic', 'vault_password_file':
+                        None if self.vault_file.absolute() == default_vault else str(self.vault_file.absolute())}
+            local.atomic_bytes(self.selector, (json.dumps(settings) + '\n').encode(), 0o600)
+            terminal.note('Automatic inventory selection enabled. No recurring export required.', 'green')
+            if os.environ.get('ANSIBLE_INVENTORY'):
+                terminal.note('In your shell, run unset ANSIBLE_INVENTORY once to remove the override.', 'yellow')
+
+    def report_selection_change(self, terminal, message):
+        try:
+            settings = self.default_selection()
+        except (local.BackupError, OSError, ValueError, TypeError):
+            terminal.note(message + ' Automatic selector needs review in Inventory Tools.', 'yellow')
+            return
+        if settings:
+            terminal.note(message + ' Automatic Inventory Selection follows this selection.', 'green')
+        else:
+            terminal.note(message + ' Enable Automatic Inventory Selection in Inventory Tools, '
+                          'or set ANSIBLE_INVENTORY as described in README.md (Inventory Manager).', 'green')
+
     def active_path(self, vault_file=None):
-        if self.active.exists():
+        if self.active.exists() or self.active.is_symlink():
+            require(private_read(self.active) == b'managed\n', 'Invalid managed selection marker.')
             data = self.load()
             require_managed_trust(data)
             effective = effective_inventory(self.managed, vault_file or self.vault_file)
@@ -1457,13 +1525,14 @@ class Manager:
     def inventory_selection(self, state):
         return [('Selection', 'Managed YAML (marker set)' if state == 'active' else 'Classic INI'),
                 ('Managed YAML', {'active': 'Selected', 'staged': 'Staged; not selected',
-                                  'not_imported': 'Not imported'}[state])]
+                                  'not_imported': 'Not imported'}[state])] + self.selector_status()
 
     def menu_status(self):
         rows = [('Inventory', self.directory)]
         managed = self.managed.exists() or self.managed.is_symlink()
         active = self.active.exists() or self.active.is_symlink()
         rows.append(('Selection', 'Managed YAML (marker set)' if active else 'Classic INI'))
+        rows += self.selector_status()
         try:
             if managed or active:
                 with inventory_lock(self.directory, shared=True):
@@ -1545,7 +1614,7 @@ class Manager:
             enable_automatic_trust(data)
             self.commit(data, revision)
             local.atomic_bytes(self.active, b'managed\n', 0o600)
-            terminal.note('Managed YAML selected. Set ANSIBLE_INVENTORY as described in README.md (Inventory Manager).', 'green')
+            self.report_selection_change(terminal, 'Managed YAML selected.')
         else:
             terminal.note('Selection unchanged.', 'yellow')
             if review:
@@ -1573,6 +1642,9 @@ class Manager:
             self.validate_managed(data)
             terminal.note(f'Validated managed YAML inventory; hosts: {len(data["hosts"])}', 'green')
             return
+        if option == 'default_selector':
+            self.manage_default_selection(terminal)
+            return
         if option == 'migration':
             self.migration_wizard(terminal)
             return
@@ -1586,7 +1658,7 @@ class Manager:
         if option == '10':
             if confirm(terminal, 'Switch selection to legacy INI? Managed changes are not synced to INI; monitoring-only exclusions will not apply.'):
                 self.active.unlink(missing_ok=True)
-                terminal.note('Classic INI selected. Set ANSIBLE_INVENTORY as described in README.md (Inventory Manager).', 'green')
+                self.report_selection_change(terminal, 'Classic INI selected.')
             else:
                 terminal.note('Selection unchanged.', 'yellow')
             return

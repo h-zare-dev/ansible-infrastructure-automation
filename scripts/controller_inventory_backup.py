@@ -7,7 +7,8 @@ import controller_manager as old
 import inventory_manager as manager
 
 FIXED = {'inventory/hosts.managed.yml', 'inventory/.manager/source.sha256', 'inventory/.manager/known_hosts',
-         'inventory/.manager/active', 'inventory/.manager/profiles.yml', 'inventory/group_vars/all/host_credentials.yml'}
+         'inventory/.manager/active', 'inventory/.manager/default-selector.json', 'inventory/.manager/profiles.yml',
+         'inventory/group_vars/all/host_credentials.yml'}
 BASE = {'inventory/hosts.managed.yml', 'inventory/.manager/source.sha256', 'inventory/.manager/known_hosts'}
 PUBLIC = {'inventory/group_vars/all/vars.yml', 'inventory/group_vars/all/vault.yml.example',
           'inventory/group_vars/ssh_ubuntu.yml', 'inventory/group_vars/all/vault.yml'}
@@ -77,6 +78,8 @@ def read_extra(paths, name):
 
 
 def validate_stage(stage, extras):
+    if 'inventory/.manager/default-selector.json' in extras:
+        manager.Manager(stage.repository / 'inventory').default_selection()
     if BASE <= extras:
         import sys
         # Execute with the same pinned Ansible environment as the CLI. This

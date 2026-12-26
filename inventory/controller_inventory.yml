@@ -1,0 +1,3 @@
+---
+# Public selector configuration. Private state and credentials stay local.
+plugin: controller_inventory_selector
