@@ -131,6 +131,7 @@ class WorkflowTests(unittest.TestCase):
         with mock.patch("builtins.input", side_effect=["Canary", "2", "2", "3", "YES"]), redirect_stdout(io.StringIO()):
             manager.run_action("8", ui.Terminal())
         old.atomic_bytes(manager.active, b"managed\n", 0o600)
+        old.atomic_bytes(manager.selector, b'{"mode":"automatic","vault_password_file":null}\n', 0o600)
         with mock.patch.object(flow.Controller, "systemctl", return_value=(1, "disabled")):
             self.controller.setup({"password": FIXTURE_PASSWORD, "confirm": FIXTURE_PASSWORD,
                                    "initial_backup": False})
@@ -138,6 +139,7 @@ class WorkflowTests(unittest.TestCase):
         manifest, payload = self.controller.inspect(archive, FIXTURE_PASSWORD)
         self.assertEqual(manifest["format"], 3)
         self.assertIn("inventory/.manager/known_hosts", payload)
+        self.assertIn("inventory/.manager/default-selector.json", payload)
         self.assertIn("inventory/.manager/named_keys/amazon", payload)
         self.assertIn("inventory/group_vars/all/host_credentials.yml", payload)
         recovered = flow.Controller(fixture(self.root / "managed-restored"))
@@ -152,6 +154,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(restored.credentials.read_bytes(), manager.credentials.read_bytes())
         self.assertEqual(restored.load()["hosts"]["Canary"]["controller_key_name"], "amazon")
         self.assertEqual(restored.active_path(), restored.managed)
+        self.assertEqual(restored.selector.read_bytes(), manager.selector.read_bytes())
+        self.assertEqual(restored.default_selection()["vault_password_file"], restored.vault_file)
 
     def test_local_only_setup_and_timer_command(self):
         with mock.patch.object(flow.Controller, "systemctl", return_value=(1, "disabled")):
