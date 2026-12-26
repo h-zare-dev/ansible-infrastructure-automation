@@ -1,0 +1,59 @@
+---
+- name: Guard coordinated deployment before discovery
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require exactly one resolved managed alias from the controller
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - ansible_play_hosts_all == [deploy_target | default('')]
+          - inventory_hostname == ansible_limit | default('')
+          - controller_trust_mode in ['automatic', 'pinned']
+          - server_id is defined
+          - server_management | default('managed') != 'monitoring_only'
+        fail_msg: Use scripts/deploy.py with an explicit managed server.
+
+    - name: Apply the reviewed login only to the selected host
+      ansible.builtin.set_fact:
+        ansible_user: "{{ deploy_user }}"
+        ansible_become: false
+
+- name: Discover and provision fresh or resumable hosts
+  ansible.builtin.import_playbook: bootstrap-auto.yml
+
+- name: Prove Bootstrap completion before Site
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  vars_files:
+    - vars/bootstrap-marker.yml
+  tasks:
+    - name: Stop on skipped or unresolved discovery
+      ansible.builtin.assert:
+        that: bootstrap_auto_status | default('') in ['managed', 'candidate', 'candidate_key', 'resume_key']
+        fail_msg: ONBOARDING_INCOMPLETE
+
+    - name: Verify the persistent marker over a fresh key session
+      ansible.builtin.raw: "{{ bootstrap_probe_command }}"
+      become: false
+      vars:
+        ansible_password: ""
+        ansible_ssh_extra_args: -o BatchMode=yes -o PreferredAuthentications=publickey
+      register: deploy_marker
+      changed_when: false
+      failed_when: deploy_marker.rc != 0 or deploy_marker.stdout | trim != 'MARKED'
+
+    - name: Require effective root access before Site
+      ansible.builtin.command: id -u
+      become: true
+      register: deploy_privilege
+      changed_when: false
+      failed_when: deploy_privilege.stdout | trim != '0'
+
+- name: Reconcile existing Site roles
+  ansible.builtin.import_playbook: site.yml
+
+- name: Verify Site postconditions
+  ansible.builtin.import_playbook: operations/verify-service.yml

@@ -26,6 +26,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import time
 import urllib.request
@@ -177,6 +178,30 @@ def collector_coverage():
         return None
 
 
+def runtime_evidence(docker):
+    # Return only numeric limits and start times. Do not copy peer addresses or container config.
+    processes = {}
+    for entry in Path('/proc').glob('[0-9]*/comm'):
+        name = (read(entry) or '').strip()
+        if name not in {'xray', 'pg-node', 'haproxy', 'node_exporter', 'prometheus-node', 'docker-proxy'}:
+            continue
+        limits = read(entry.parent / 'limits') or ''
+        match = re.search(r'^Max open files\s+(\d+|unlimited)\s+(\d+|unlimited)', limits, re.M)
+        if match and len(processes.setdefault(name, [])) < 16:
+            processes[name].append({'soft': match[1], 'hard': match[2]})
+    starts = None
+    if docker:
+        ids = (command('docker', 'ps', '-q') or '').split()[:64]
+        if ids and all(re.fullmatch('[a-f0-9]{12,64}', item) for item in ids):
+            values = command('docker', 'inspect', '--format', '{{.State.StartedAt}}', *ids)
+            if values:
+                starts = sorted(values.splitlines())
+    output = command('ss', '-tinH', 'state', 'established') or ''
+    samples = sorted(float(v) for v in re.findall(r'\brtt:([0-9]+(?:\.[0-9]+)?)/', output))
+    return {'open_files': processes, 'container_started_at': starts, 'tcp_rtt_samples': len(samples),
+            'median_tcp_rtt_ms': samples[len(samples) // 2] if samples else None}
+
+
 def collect(seconds):
     a = snapshot()
     time.sleep(seconds)
@@ -277,6 +302,7 @@ def collect(seconds):
     cpuinfo = (read('/proc/cpuinfo') or '').splitlines()
     model = next((line.split(':', 1)[1].strip() for line in cpuinfo if line.startswith('model name') and ':' in line), None)
     return {'schema': 1, 'sample_seconds': round(elapsed, 2), 'status': status, 'findings': findings,
+            'runtime': runtime_evidence(services['docker.service'] == 'active'),
             'kernel': platform.release(), 'os': os_info.get('PRETTY_NAME'), 'virtualization': command('systemd-detect-virt'),
             'logical_cpus': os.cpu_count(), 'cpu_model': model, 'load_average': list(os.getloadavg()), 'cpu': cpu, 'per_core': {k: cpu_usage(a['cpu'].get(k), v) for k, v in b['cpu'].items() if k != 'cpu'},
             'memory': {'total_kib': total, 'available_kib': avail, 'used_pct': used, 'swap_total_kib': mem.get('SwapTotal'), 'swap_free_kib': mem.get('SwapFree')},

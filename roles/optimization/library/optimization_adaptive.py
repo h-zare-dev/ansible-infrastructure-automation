@@ -24,6 +24,9 @@ options:
     type: str
     required: true
     choices: [report, apply, rollback]
+  transaction:
+    type: str
+    default: ""
   profile:
     type: str
     default: auto
@@ -458,6 +461,8 @@ def reconcile_locked(params, check_mode):
             raise ValueError('No adaptive rollback snapshot exists')
         private_backup(backup)
         snapshot = json.loads(backup.read_text())
+        if params.get('transaction') and snapshot.get('transaction') != params['transaction']:
+            raise ValueError('Rollback snapshot belongs to another operation')
         summary['proposed'] = snapshot['before_live']
         if old == snapshot['before_file'] and all(
                 live.get(key) == value for key, value in snapshot['before_live'].items()):
@@ -469,6 +474,10 @@ def reconcile_locked(params, check_mode):
         if not check_mode:
             before = identity(hw.get('uplink'))
             restore(path, snapshot)
+            if params.get('transaction') and (
+                    (path.read_text() if path.exists() else None) != snapshot['before_file'] or
+                    any(read_live([k]).get(k) != v for k, v in snapshot['before_live'].items())):
+                raise ValueError('Rollback verification failed')
             if identity(hw.get('uplink')) != before:
                 raise ValueError('Network identity changed during rollback; stop and inspect')
         return True, summary
@@ -493,7 +502,7 @@ def reconcile_locked(params, check_mode):
         if fresh is None or fresh >= int(delta[TCP_MEM].split()[0]):
             raise ValueError('TCP allocation exceeds proposed low threshold at apply time')
     private_backup(backup)
-    snapshot = {'before_file': old, 'after_file': new,
+    snapshot = {'transaction': params.get('transaction', ''), 'before_file': old, 'after_file': new,
                 'before_mode': stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644,
                 'before_live': {key: live[key] for key in delta}}
     atomic(pending, json.dumps(snapshot), 0o600)
@@ -519,6 +528,7 @@ def main():
     from ansible.module_utils.basic import AnsibleModule
     module = AnsibleModule(argument_spec={
         'mode': dict(type='str', required=True, choices=['report', 'apply', 'rollback']),
+        'transaction': dict(type='str', default=''),
         'profile': dict(type='str', default='auto'),
         'legacy_profile': dict(type='str', default='network-host'),
         'groups': dict(type='list', elements='str', default=[]),
