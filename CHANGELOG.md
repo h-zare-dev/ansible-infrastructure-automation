@@ -6,14 +6,6 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
-### Added
-
-- Opt-in Automatic Inventory Selection under Inventory Tools: ordinary Ansible
-  commands use the selected Classic or managed YAML inventory across new
-  sessions. Validate managed state before execution, preserve explicit
-  inventory overrides, and include the private selector setting in encrypted
-  controller backups. No shell startup changes or recurring exports.
-
 ## [1.6.0] - 2026-12-26
 
 Combined A0/A1/A2 Infrastructure Foundation (planned 1.4, 1.5 and 1.6
@@ -21,6 +13,11 @@ milestones), including adaptive Optimize and Inventory Manager refinements.
 
 ### Added
 
+- Opt-in Automatic Inventory Selection under Inventory Tools: ordinary Ansible
+  commands use the selected Classic or managed YAML inventory across new
+  sessions. Validate managed state before execution, preserve explicit
+  inventory overrides, and include the private selector setting in encrypted
+  controller backups. No shell startup changes or recurring exports.
 - Read-only Linux Audit with bounded counter sampling, per-core CPU,
   memory/PSI, TCP, conntrack, network error deltas, service and exporter
   coverage, optional private reports and explicit unreachable outcomes.
@@ -96,6 +93,15 @@ milestones), including adaptive Optimize and Inventory Manager refinements.
   endpoints, usernames, profile selections and groups; preserve earlier answers
   and retain final transactional validation. Clarify shared SSH/Vault defaults
   versus per-server credentials and server-identity pins.
+
+### Validation
+
+- Main promotion of PR #127 passed repository validation, controller recovery,
+  Secret Scan, Molecule integration and Full Release Qualification.
+- Operator verified migration and activation of the managed YAML inventory,
+  enabled persistent automatic selection and confirmed the selected groups and
+  Site target list with ordinary Ansible commands. These were local inventory
+  checks, not a new fleet deployment or performance qualification.
 
 ## [1.3.0] - 2026-12-15
 
@@ -394,7 +400,9 @@ First stable release of the Ansible infrastructure automation project.
 - Cloudflare provider changes and real kernel/network optimization behavior remain production/canary responsibilities rather than CI-side actions.
 - FloatIP Manager installation is independent from live Floating IP configuration by design.
 
-[Unreleased]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.2.2...HEAD
+[Unreleased]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.3.0...v1.6.0
+[1.3.0]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.2.2...v1.3.0
 [1.2.2]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/h-zare-dev/ansible-infrastructure-automation/compare/v1.1.0...v1.2.0
