@@ -1,6 +1,6 @@
 # Ansible Infrastructure Automation
 
-[Controller roadmap](docs/controller-roadmap.md) · [Optional Prometheus discovery contract](docs/discovery-v1.md) — proposed designs.
+[Controller roadmap and delivery status](docs/controller-roadmap.md) · [Optional Prometheus discovery contract](docs/discovery-v1.md) — planned optional integration.
 
 [Infrastructure Foundation (v1.6.0)](docs/infrastructure-foundation.md) — read-only Audit, staged SSH trust and encrypted recovery. · [Inventory Manager — complete user guide](#inventory-manager).
 
@@ -168,8 +168,9 @@ The state directory remains named `/etc/iptables-forward-manager` for
 upstream compatibility; the directory name **does not mean that legacy
 iptables forwarding is being installed**.
 
-Add desired hosts to your private `inventory/hosts.ini` (never commit
-production inventory):
+When using managed YAML, choose `port_forward_nodes` in the Inventory Manager's
+Add/Edit or bulk group membership menu. In Classic mode, add desired hosts to
+your private `inventory/hosts.ini` (never commit production inventory):
 
 ```ini
 [port_forward_nodes]
@@ -1414,18 +1415,25 @@ This project demonstrates hands-on experience with:
 
 # Roadmap
 
-Potential future improvements:
+The Infrastructure Foundation milestones A0–A2 are consolidated in v1.6.0.
+The next planned release is v1.7.0: provider-aware onboarding, supported
+first-login password changes and one-command deployment with existing playbooks.
 
-- secret scanning
-- stronger operational timeout handling
-- improved APT lock handling
-- role-specific documentation
-- expand isolated coverage for provider-backed roles without introducing production credentials
-- additional monitoring and alerting
-- checksum/signature validation for externally downloaded operational artifacts
-- automate future patch/minor release review and changelog maintenance
-- further firewall hardening
-- staging validation before production rollout
+| Version | Phase | Status |
+| --- | --- | --- |
+| v1.6.0 | A0–A2: Audit, trust/recovery, Inventory Manager and YAML selection | Implemented; see [Releases](https://github.com/h-zare-dev/ansible-infrastructure-automation/releases) for publication status |
+| v1.7.0 | A3: Onboarding and coordinated deployment | Next |
+| v1.8.0 | A4: Measured optimization and controlled rollout | Partial foundation in v1.6.0 |
+| v1.9.0 | A5: Optional monitoring integration | Planned |
+| v2.0.0 | A6: Enhanced Controller | Planned |
+| v2.1.0 | A7: Optional Telegram interface | Planned |
+
+Classic stays independently usable. Enhanced does not require Telegram,
+and optional monitoring does not require any particular Grafana installation.
+See the [full roadmap and phase acceptance criteria](docs/controller-roadmap.md)
+for delivery details, and the [changelog](CHANGELOG.md) for version history.
+Remaining safety gaps include upstream artifact authenticity, isolated
+provider-backed role coverage and coordination of concurrent controller writes.
 
 ---
 
