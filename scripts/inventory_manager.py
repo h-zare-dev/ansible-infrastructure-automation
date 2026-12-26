@@ -48,6 +48,11 @@ META = {'server_id', 'server_provider', 'server_country', 'server_location', 'se
         'controller_key_name', 'controller_auth_mode'}
 MONITORING_CATALOG = 'controller_monitoring_only_hosts'
 MONITORING_MODE = 'monitoring_only'
+MONITORING_GROUP = 'monitoring'
+AUTO_TRUST = {**TRUST, 'ansible_ssh_common_args':
+              '-o StrictHostKeyChecking=accept-new -o HostKeyAlias=controller-{{ server_id }} '
+              '-o UserKnownHostsFile={{ (inventory_dir + "/.manager/auto_known_hosts/" + server_id) | quote }} '
+              '-o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o CheckHostIP=no'}
 MONITORING_FIELDS = {k for k in META if k.startswith('server_') or k in ('deployment_profile', 'performance_profile')} | {
     'server_management', 'ansible_host', 'ansible_port'}
 META.add('server_management')
@@ -122,7 +127,7 @@ def monitoring_catalog(data):
 
 
 def form_name(value, data):
-    require(NAME.fullmatch(value) and value.lower() not in ('localhost', 'all', 'ungrouped')
+    require(NAME.fullmatch(value) and value.lower() not in ('localhost', 'all', 'ungrouped', MONITORING_GROUP)
             and not value.lower().startswith(AUTO_PREFIX), 'Invalid or reserved server name.')
     require(value.lower() not in {n.lower() for n in data['hosts']}, 'Server name already exists (case-insensitive).')
     require(value.lower() not in {g.lower() for g in data['groups']}, 'Server name conflicts with an inventory group.')
@@ -264,7 +269,7 @@ def validate(data):
             require(all(isinstance(value, str) for key, value in variables.items() if key != 'ansible_port'),
                     'Invalid monitoring-only metadata.')
             form_address(variables['ansible_host'])
-            require(not memberships(data, name), 'Monitoring-only servers cannot belong to Ansible execution groups.')
+            require(not execution_memberships(data, name), 'Monitoring-only servers cannot belong to Ansible execution groups.')
         for key in variables:
             if key not in ('ansible_ssh_private_key_file', 'controller_login_private_key') and SENSITIVE.search(key):
                 value = variables[key]
@@ -338,8 +343,23 @@ def yaml_inventory(data):
                           sort_keys=True, allow_unicode=True).encode()
 
 
-def memberships(data, name):
+def execution_memberships(data, name):
     return sorted(g for g, spec in data['groups'].items() if name in spec['hosts'])
+
+
+def memberships(data, name):
+    if monitoring_only(data['hosts'].get(name, {})):
+        return [MONITORING_GROUP]
+    return execution_memberships(data, name)
+
+
+def check_functional_groups(data, groups):
+    if MONITORING_GROUP in groups:
+        require(MONITORING_GROUP not in data['groups'],
+                'Existing execution group monitoring conflicts with the reserved monitoring-only group; rename it first.')
+        require(set(groups) == {MONITORING_GROUP},
+                'Monitoring-only group must be selected alone (no Ansible execution groups).')
+    return groups
 
 
 def group(data, name):
@@ -348,8 +368,10 @@ def group(data, name):
 
 
 def set_groups(data, name, groups):
-    require(not groups or name not in data['hosts'] or not monitoring_only(data['hosts'][name]),
-            'Monitoring-only servers cannot join execution groups.')
+    if name in data['hosts'] and monitoring_only(data['hosts'][name]):
+        require(not groups or set(groups) == {MONITORING_GROUP},
+                'Monitoring-only servers cannot join execution groups.')
+        groups = []
     for spec in data['groups'].values():
         if name in spec['hosts']:
             spec['hosts'].remove(name)
@@ -424,11 +446,15 @@ def verify_pinned_effective(data, effective):
                     and actual.get('ansible_private_key_file', expected) == expected
                     and actual.get('controller_auth_mode') == 'ssh_key',
                     'Effective inventory overrides the selected named SSH key.')
-        if not v.get('controller_host_key'):
+        mode = v.get('controller_trust_mode')
+        if not v.get('controller_host_key') and mode != 'automatic':
             continue
-        require(all(actual.get(k) == val for k, val in TRUST.items()), 'Inherited SSH settings override the verified trust policy.')
-        require(actual.get('controller_trust_mode') == 'pinned' and actual.get('ansible_connection', 'ssh') in ('ssh','ansible.builtin.ssh'), 'Pinned inventory requires OpenSSH.')
-        require(not actual.get('ansible_ssh_extra_args') and not actual.get('ansible_ssh_executable'), 'Review custom SSH arguments/executable before activating pinned inventory.')
+        policy = TRUST if v.get('controller_host_key') else AUTO_TRUST
+        require(all(actual.get(k) == val for k, val in policy.items()), 'Inherited SSH settings override the verified trust policy.')
+        require(actual.get('controller_trust_mode') == ('pinned' if policy is TRUST else 'automatic')
+                and actual.get('server_id') == v['server_id']
+                and actual.get('ansible_connection', 'ssh') in ('ssh','ansible.builtin.ssh'), 'Managed trust requires OpenSSH.')
+        require(not actual.get('ansible_ssh_extra_args') and not actual.get('ansible_ssh_executable'), 'Review custom SSH arguments/executable before activating managed inventory.')
         require(actual.get('ansible_host', name) == v.get('ansible_host', name) and int(actual.get('ansible_port', 22)) == int(v.get('ansible_port', 22)), 'Inherited address/port differs from verified endpoint.')
 
 
@@ -444,12 +470,29 @@ def verify_monitoring_effective(data, effective, path, vault_file=None):
                 'Controller-local variables override the monitoring-only catalog.')
 
 
-def require_managed_pins(data):
-    hosts = managed_hosts(data)
-    pending = sum(not (v.get('controller_host_key') and v.get('controller_trust_mode') == 'pinned'
-                       and all(v.get(k) == val for k, val in TRUST.items())) for v in hosts.values())
-    require(not pending, f'All active hosts must have verified pins. {pending} of {len(hosts)} servers are unpinned. '
-            'Use SSH & credentials > Pin SSH host key or Bulk import verified host keys.')
+def require_managed_trust(data):
+    for v in managed_hosts(data).values():
+        mode = v.get('controller_trust_mode')
+        policy = TRUST if mode == 'pinned' else AUTO_TRUST
+        require(mode in ('pinned', 'automatic') and bool(v.get('controller_host_key')) == (mode == 'pinned')
+                and all(v.get(k) == val for k, val in policy.items()),
+                'Active managed server needs pinned or automatic SSH trust.')
+
+
+def bind_auto_trust(v):
+    require(not v.get('controller_host_key') and not v.get('controller_trust_mode'),
+            'Existing SSH identity needs review.')
+    for k, value in AUTO_TRUST.items():
+        require(k not in v or v[k] == value, 'Conflicting SSH options. Review inherited/host overrides first.')
+    v.update(AUTO_TRUST, controller_trust_mode='automatic', ansible_become_password=BECOME)
+    v.setdefault('ansible_ssh_private_key_file', '~/.ssh/ansible_ssh_key')
+
+
+def enable_automatic_trust(data):
+    for v in managed_hosts(data).values():
+        if not v.get('controller_trust_mode') and not v.get('controller_host_key'):
+            bind_auto_trust(v)
+    require_managed_trust(data)
 
 
 def fingerprint(key):
@@ -546,7 +589,7 @@ def bind_verified_pin(variables, name, resolved, key, *, check_effective=False):
     v.setdefault('ansible_host', address)
     v.setdefault('ansible_port', port)
     for k, val in TRUST.items():
-        require(k not in v or v[k] == val, 'Conflicting SSH options. Review inherited/host overrides first.')
+        require(k not in v or v[k] == val or (v.get('controller_trust_mode') == 'automatic' and v[k] == AUTO_TRUST[k]), 'Conflicting SSH options. Review inherited/host overrides first.')
     v.update(TRUST, controller_host_key=key, controller_trust_mode='pinned', ansible_become_password=BECOME)
     v.setdefault('ansible_ssh_private_key_file', '~/.ssh/ansible_ssh_key')
     return v
@@ -595,6 +638,7 @@ class Manager:
         self.source = self.state / 'source.sha256'
         self.active = self.state / 'active'
         self.known = self.state / 'known_hosts'
+        self.auto_known = self.state / 'auto_known_hosts'
         self.credentials = self.directory / 'group_vars/all/host_credentials.yml'
         self.custom = self.state / 'profiles.yml'
         self.keyring = self.state / 'named_keys'
@@ -693,6 +737,11 @@ class Manager:
         require(private_read(self.known) == pins(data), 'Trust file differs from inventory. Review before continuing.')
         registered = set(self.named_keys())
         for v in data['hosts'].values():
+            if v.get('controller_trust_mode') == 'automatic':
+                require(self.auto_known.is_dir() and not self.auto_known.is_symlink()
+                        and self.auto_known.stat().st_uid == os.geteuid()
+                        and not self.auto_known.stat().st_mode & 0o077, 'Unsafe automatic trust directory.')
+                private_read(self.auto_known / v['server_id'])
             if v.get('controller_key_id'):
                 private_read(self.state / 'keys' / v['controller_key_id'])
             if v.get('controller_key_name'):
@@ -712,18 +761,30 @@ class Manager:
             spec['children'].sort()
         validate(data)
         if self.active.exists():
-            require_managed_pins(data)
+            require_managed_trust(data)
         registered = set(self.named_keys())
         require(all(not v.get('controller_key_name') or v['controller_key_name'] in registered
                     for v in data['hosts'].values()), 'Selected named SSH key is missing.')
         blob = yaml_inventory(data)
         require(staged_parse(self.directory, blob, check_pins=True, vault_file=self.vault_file) == data, 'Generated inventory did not round-trip.')
         old_pins = private_read(self.known)
-        local.atomic_bytes(self.known, pins(data), 0o600)
+        created = []
         try:
+            for v in managed_hosts(data).values():
+                if v.get('controller_trust_mode') == 'automatic':
+                    local.ensure_private_dir(self.auto_known)
+                    cache = self.auto_known / v['server_id']
+                    if cache.exists() or cache.is_symlink():
+                        private_read(cache)
+                    else:
+                        local.atomic_bytes(cache, b'', 0o600)
+                        created.append(cache)
+            local.atomic_bytes(self.known, pins(data), 0o600)
             local.atomic_bytes(self.managed, blob, 0o600)
         except BaseException:
             local.atomic_bytes(self.known, old_pins, 0o600)
+            for cache in created:
+                cache.unlink(missing_ok=True)
             raise
 
     def import_ini(self):
@@ -748,7 +809,7 @@ class Manager:
     def active_path(self, vault_file=None):
         if self.active.exists():
             data = self.load()
-            require_managed_pins(data)
+            require_managed_trust(data)
             effective = effective_inventory(self.managed, vault_file or self.vault_file)
             verify_pinned_effective(data, effective)
             verify_monitoring_effective(data, effective, self.managed, vault_file or self.vault_file)
@@ -818,7 +879,7 @@ class Manager:
     def clear_login_key(self, v):
         for key in ('controller_key_id', 'controller_key_name', 'controller_login_private_key', 'ansible_ssh_private_key_file'):
             v.pop(key, None)
-        if v.get('controller_trust_mode') == 'pinned' or v.get('controller_host_key'):
+        if v.get('controller_trust_mode') in ('pinned', 'automatic') or v.get('controller_host_key'):
             # Preserve the established official-key fallback in pinned mode.
             v['ansible_ssh_private_key_file'] = '~/.ssh/ansible_ssh_key'
 
@@ -922,11 +983,11 @@ class Manager:
             rows.append((i, name, v.get('ansible_host', name), v.get('ansible_port', 22),
                          trust, fingerprint(v['controller_host_key']) if trust == 'PINNED' else '—'))
         count = len(managed_hosts(data))
-        terminal.heading('Host identity status', f'{pinned}/{count} pinned; {count - pinned} remaining; '
+        terminal.heading('Host identity status', f'{pinned}/{count} pinned; {count - pinned} not manually pinned; '
                          f'{len(rows) - count} monitoring-only')
         terminal.table(('#', 'Server', 'Address', 'Port', 'Trust', 'SHA256 fingerprint'),
                        rows, width=terminal.table_width)
-        terminal.note('These are local stored pins, not live connection checks. Activation requires verified pins for managed servers only.')
+        terminal.note('Manual pins are optional. Automatic trust records the first SSH host key and rejects changes. Monitoring-only servers never use SSH.')
 
     def bulk_pin(self, data, revision, terminal):
         terminal.heading('Bulk import verified host keys')
@@ -1007,17 +1068,16 @@ class Manager:
             return
         data['hosts'].update(pending)
         if self.active.exists():
-            require_managed_pins(data)
+            require_managed_trust(data)
         self.check_source()
         self.commit(data, revision)
         pinned = sum(ui.trust_label(v) == 'PINNED' for v in data['hosts'].values())
         terminal.note(f'Imported {len(pending)} verified pins; {pinned}/{len(managed_hosts(data))} pinned. '
                       'Inventory selection unchanged.', 'green')
 
-    def set_monitoring_only(self, data, name):
+    def set_monitoring_only(self, data, name, resolved=None):
         v = data['hosts'][name]
-        resolved = effective_inventory(self.managed, self.vault_file).get('_meta', {}).get('hostvars', {}).get(name, {})
-        require(bool(resolved), 'Cannot resolve the existing managed server address.')
+        resolved = resolved or v
         record = {k: val for k, val in v.items() if k in MONITORING_FIELDS}
         record.update(server_management=MONITORING_MODE,
                       ansible_host=form_address(resolved.get('ansible_host', v.get('ansible_host', name))),
@@ -1025,40 +1085,10 @@ class Manager:
         set_groups(data, name, [])
         data['hosts'][name] = record
 
-    def edit_monitoring(self, data, name, new, terminal):
-        v = data['hosts'][name]
-        terminal.heading('Monitoring-only server', 'No SSH access, credentials or Ansible execution groups')
-        def ask(key, prompt, default='', parser=form_text):
-            current = v.get(key, default)
-            result = field_input(terminal, f'{prompt} [{ui.safe(current)}]: ',
-                                 lambda value: parser(value or current))
-            if result or key in v:
-                v[key] = result
-            return result
-        def parse_address(value):
-            address = form_address(value)
-            validate_form_endpoint(address, int(v.get('ansible_port', 22)), data, name)
-            return address
-        ask('ansible_host', 'IP or DNS', name, parse_address)
-        # SSH port is only a reference retained for future management; it is
-        # never used for scraping or connecting to this record.
-        v.setdefault('ansible_port', 22)
-        choice = ui.pick_profile(terminal, 'Provider', self.profiles()['provider'], v.get('server_provider', 'custom'))
-        if choice is not None:
-            v['server_provider'] = choice
-        country = ask('server_country', 'Country ISO code (DE/FR/IR)', 'DE' if new else '', form_country)
-        ask('server_location', 'Location', 'Germany' if new and country == 'DE' else '')
-        ask('server_kind', 'VPS/Dedicated (or custom label)', 'VPS' if new else '')
-        if confirm(terminal, 'Advanced metadata (hardware, pool)?'):
-            ask('server_hardware', 'Hardware description')
-            ask('server_pool', 'Pool')
-        return None
-
     def edit(self, data, name, new=False, terminal=None, replacing=False):
         terminal = terminal or ui.Terminal()
         v = data['hosts'][name]
-        if monitoring_only(v):
-            return self.edit_monitoring(data, name, new, terminal)
+        was_monitoring = monitoring_only(v)
 
         def ask(key, prompt, default='', parser=form_text, persist_default=False):
             current = v.get(key, default)
@@ -1069,34 +1099,16 @@ class Manager:
                 v[key] = result
             return result
 
-        terminal.heading('Connection', name)
-        old_endpoint = endpoint(v.get('ansible_host', name), int(v.get('ansible_port', 22)))
-        while True:
-            address = ask('ansible_host', 'IP or DNS', name, form_address)
-            current_port = v.get('ansible_port', 22)
-
-            def parse_port(value):
-                if value == ':back':
-                    return None
-                return validate_form_endpoint(address, form_port(value or current_port), data, name)
-
-            port = field_input(terminal, f'SSH port [{ui.safe(current_port)}] (:back = IP): ', parse_port)
-            if port is not None:
-                v['ansible_port'] = port
-                break
-        if endpoint(address, port) != old_endpoint:
-            v.pop('controller_host_key', None)
+        if not new and not was_monitoring and ('ansible_host' not in v or 'ansible_port' not in v):
+            resolved = effective_inventory(self.managed, self.vault_file).get('_meta', {}).get('hostvars', {}).get(name, {})
+            v.setdefault('ansible_host', resolved.get('ansible_host', name))
+            v.setdefault('ansible_port', form_port(resolved.get('ansible_port', 22)))
+        terminal.heading('Server address', name)
+        address = ask('ansible_host', 'IP or DNS', name, form_address, persist_default=True)
         profiles = self.profiles()
-        terminal.heading('Provider & SSH profile')
         choice = ui.pick_profile(terminal, 'Provider', profiles['provider'], v.get('server_provider', 'custom'))
         if choice is not None:
             v['server_provider'] = choice
-        hints = profiles['provider'][v.get('server_provider', 'custom')]
-        terminal.note('Suggested SSH users: ' + (', '.join(hints) or 'none'), 'white')
-        ask('ansible_user', 'SSH login user (blank preserves inheritance)', '', form_user)
-        if v.get('ansible_user'):
-            v['ansible_become'] = v['ansible_user'] != 'root'
-        plan = self.authentication(data, name, terminal, new=new)
         terminal.heading('Server location')
         country = ask('server_country', 'Country ISO code (DE/FR/IR)', 'DE' if new else '',
                       parser=form_country, persist_default=new)
@@ -1137,9 +1149,9 @@ class Manager:
         recommended = choices['deployment'][selected]
         # Never silently change an existing server's functional memberships.
         suggested = sorted(set(recommended) if new and not replacing else set(current))
-        available = sorted(set(g for g in data['groups'] if not g.startswith(AUTO_PREFIX)) | set(recommended) | set(current))
+        available = sorted(set(g for g in data['groups'] if not g.startswith(AUTO_PREFIX)) | set(recommended) | set(current) | {MONITORING_GROUP})
         terminal.heading('Functional groups')
-        terminal.note('Deployment suggestions are advisory. Enter keeps the displayed defaults.', 'dim')
+        terminal.note('Deployment suggestions are advisory. Enter keeps the displayed defaults. Select monitoring alone for monitoring without SSH.', 'dim')
         for i, g in enumerate(available, 1):
             flags = (' (selected)' if g in suggested else '') + (' (profile suggestion)' if g in recommended else '')
             terminal.note(f' [{i}] {g}{flags}', 'green' if g in suggested else 'white')
@@ -1148,7 +1160,7 @@ class Manager:
             if value == ':none':
                 return []
             if not value:
-                return form_groups('', data, suggested)
+                return check_functional_groups(data, form_groups('', data, suggested))
             names = []
             for token in value.split(','):
                 token = token.strip()
@@ -1157,12 +1169,44 @@ class Manager:
                     require(len(token) < 10 and 1 <= int(token) <= len(available), 'Unknown group number.')
                     token = available[int(token) - 1]
                 names.append(form_group(token, data))
-            return sorted(set(names))
+            return check_functional_groups(data, sorted(set(names)))
         groups = field_input(terminal, f'Groups (numbers/names, :none = no groups) [{defaults_text}]: ', select_groups)
-        set_groups(data, name, groups)
+        if MONITORING_GROUP in groups:
+            terminal.note('Monitoring only: no SSH, authentication or Ansible execution.', 'green')
+            if not was_monitoring and not new:
+                terminal.note('Execution memberships and SSH settings will be removed; local recovery credentials are retained.', 'yellow')
+        else:
+            v.pop('server_management', None)
+            set_groups(data, name, groups)
         if confirm(terminal, 'Advanced metadata (hardware, pool)?'):
             ask('server_hardware', 'Hardware description')
             ask('server_pool', 'Pool')
+        if MONITORING_GROUP in groups:
+            while True:
+                try:
+                    validate_form_endpoint(address, int(v.get('ansible_port', 22)), data, name)
+                    break
+                except local.BackupError as exc:
+                    terminal.note(str(exc), 'red')
+                    address = ask('ansible_host', 'IP or DNS', name, form_address, persist_default=True)
+            self.set_monitoring_only(data, name)
+            return None
+        terminal.heading('SSH connection')
+        while True:
+            current_port = v.get('ansible_port', 22)
+            port = field_input(terminal, f'SSH port [{ui.safe(current_port)}] (:back = IP): ',
+                               lambda value: None if value == ':back' else
+                               validate_form_endpoint(address, form_port(value or current_port), data, name))
+            if port is not None:
+                v['ansible_port'] = port
+                break
+            address = ask('ansible_host', 'IP or DNS', name, form_address, persist_default=True)
+        hints = profiles['provider'][v.get('server_provider', 'custom')]
+        terminal.note('Suggested SSH users: ' + (', '.join(hints) or 'none'), 'white')
+        ask('ansible_user', 'SSH login user (blank preserves inheritance)', '', form_user)
+        if v.get('ansible_user'):
+            v['ansible_become'] = v['ansible_user'] != 'root'
+        plan = self.authentication(data, name, terminal, new=new or was_monitoring)
         if country == 'IR' or selected == 'iran_tunnel':
             v['iran_ip_block_enabled'] = False
         if new and 'ansible_host' not in v:
@@ -1243,7 +1287,7 @@ class Manager:
             rows += [('Servers', len(data['hosts'])),
                      ('Groups', f"{sum(not g.startswith(AUTO_PREFIX) for g in data['groups'])} functional / "
                                 f"{sum(g.startswith(AUTO_PREFIX) for g in data['groups'])} metadata"),
-                     ('SSH trust', f"{pinned}/{len(managed_hosts(data))} managed servers have pins (local records)"),
+                      ('SSH trust', f"{pinned} pinned / {sum(v.get('controller_trust_mode') == 'automatic' for v in managed_hosts(data).values())} automatic"),
                      ('Monitoring-only', len(monitoring_catalog(data)))]
         except (local.BackupError, OSError, ValueError, TypeError, KeyError):
             rows.append(('Inventory status', 'Needs review; open Import & migration'))
@@ -1351,10 +1395,11 @@ class Manager:
             self.bulk_pin(data, revision, terminal)
             return
         if option == '9':
-            require_managed_pins(data)
             terminal.note(f'{len(managed_hosts(data))} managed servers / {len(monitoring_catalog(data))} monitoring-only (no SSH).')
             require(staged_parse(self.directory, private_read(self.managed), check_pins=True, vault_file=self.vault_file) == data, 'Inventory validation failed.')
-            if confirm(terminal, 'Use managed inventory?'):
+            if confirm(terminal, 'Use managed inventory (automatic SSH trust where no manual pin exists)?'):
+                enable_automatic_trust(data)
+                self.commit(data, revision)
                 local.atomic_bytes(self.active, b'managed\n', 0o600)
                 terminal.note('Managed YAML selected. Update ANSIBLE_INVENTORY in your shell using Help & commands.', 'green')
             else:
@@ -1382,8 +1427,12 @@ class Manager:
                         country = form_country(row['country'].strip())
                         data['hosts'][n] = {'server_id': uuid.uuid4().hex, 'ansible_host': address, 'ansible_port': port,
                                             'server_provider': provider, 'server_country': country}
-                        set_groups(data, n, [form_group(g.strip(), data) for g in row['groups'].split(';') if g.strip()])
-                        if country == 'IR':
+                        groups = check_functional_groups(data, [form_group(g.strip(), data) for g in row['groups'].split(';') if g.strip()])
+                        if MONITORING_GROUP in groups:
+                            self.set_monitoring_only(data, n)
+                        else:
+                            set_groups(data, n, groups)
+                        if country == 'IR' and not monitoring_only(data['hosts'][n]):
                             data['hosts'][n]['iran_ip_block_enabled'] = False
                     except local.BackupError as exc:
                         raise local.BackupError(f'CSV line {reader.line_num}: {exc}') from None
@@ -1393,45 +1442,56 @@ class Manager:
             if names is None:
                 return
             require(all(n in data['hosts'] for n in names), 'Unknown server.')
-            g = field_input(terminal, 'Add or remove group name: ', lambda value: form_group(value, data))
-            action = field_input(terminal, 'add/remove: ', lambda value: form_choice(value, ('add', 'remove'), 'Choose add or remove.'))
-            for n in names:
-                present = set(memberships(data, n))
-                present.add(g) if action == 'add' else present.discard(g)
-                set_groups(data, n, sorted(present))
-        elif option == 'management_mode':
-            name = ui.select_host(terminal, data)
-            if name is None:
+            terminal.heading('Bulk group membership', ', '.join(names))
+            terminal.note(' [1] Add group memberships', 'green')
+            terminal.note(' [2] Remove group memberships', 'yellow')
+            terminal.note(' [0] Back')
+            action = field_input(terminal, 'Action [0]: ',
+                                 lambda value: form_choice(value or '0', ('0', '1', '2'), 'Choose 0, 1 or 2.'))
+            if action == '0':
                 return
-            v = data['hosts'][name]
-            current = '2' if monitoring_only(v) else '1'
-            terminal.note('[1] Managed (Ansible SSH and playbooks; verified pin required)')
-            terminal.note('[2] Monitoring only (Prometheus target; never an Ansible execution host)')
-            mode = field_input(terminal, f'Management mode [{current}]: ',
-                               lambda value: form_choice(value or current, ('1', '2'), 'Choose 1 or 2.'))
-            if mode == current:
-                terminal.note('Management mode unchanged.', 'yellow')
+            available = sorted({g for g in data['groups'] if not g.startswith(AUTO_PREFIX)} | {MONITORING_GROUP})
+            for i, g in enumerate(available, 1):
+                count = sum(g in memberships(data, n) for n in names)
+                terminal.note(f' [{i}] {g} ({count}/{len(names)} selected servers are members)',
+                              'green' if count == len(names) else 'white')
+            def choose_groups(value):
+                if not value or value == '0':
+                    return []
+                result = []
+                for item in value.split(','):
+                    token = item.strip()
+                    require(token.isascii() and token.isdigit() and len(token) < 10
+                            and 1 <= int(token) <= len(available), 'Choose listed group numbers separated by commas.')
+                    result.append(available[int(token) - 1])
+                return check_functional_groups(data, sorted(set(result)))
+            selected_groups = field_input(terminal, 'Group numbers (comma separated, 0 = back): ', choose_groups)
+            if not selected_groups:
                 return
-            if mode == '2':
-                terminal.note('This removes all execution group memberships and SSH settings from the YAML entry. '
-                              'Existing Vault records, key files and host_vars are retained locally. '
-                              'The remote server and legacy INI will not be changed.', 'yellow')
-                self.set_monitoring_only(data, name)
+            if MONITORING_GROUP in selected_groups:
+                require(action == '1', 'Use Edit server to change monitoring-only to managed and review SSH credentials.')
+                terminal.note('Selecting monitoring removes all execution memberships and SSH settings. No remote changes.', 'yellow')
+                resolved = effective_inventory(self.managed, self.vault_file).get('_meta', {}).get('hostvars', {})
+                for n in names:
+                    if not monitoring_only(data['hosts'][n]):
+                        require(n in resolved, 'Cannot resolve existing server endpoint.')
+                        self.set_monitoring_only(data, n, resolved[n])
             else:
-                v.pop('server_management', None)
-                terminal.note('Review the login method and execution groups; a new verified pin is required for activation.', 'yellow')
-                credential_plan = self.edit(data, name, new=True, terminal=terminal)
-        elif option in ('3','4','5','6','7','8','14','15','add_monitoring'):
+                for n in names:
+                    present = set(memberships(data, n))
+                    require(not (monitoring_only(data['hosts'][n]) and action == '1'),
+                            'Monitoring-only servers cannot join execution groups; use Edit server to review SSH access.')
+                    present = present | set(selected_groups) if action == '1' else present - set(selected_groups)
+                    set_groups(data, n, sorted(present))
+        elif option in ('3','4','5','6','7','8','14','15'):
             name = field_input(terminal, 'New server name (0 = back): ',
-                               lambda value: value if value == '0' else form_name(value, data)) if option in ('3', 'add_monitoring') else ui.select_host(terminal, data)
-            if name is None or (option in ('3', 'add_monitoring') and name == '0'):
+                               lambda value: value if value == '0' else form_name(value, data)) if option == '3' else ui.select_host(terminal, data)
+            if name is None or (option == '3' and name == '0'):
                 return
             require(NAME.fullmatch(name), 'Invalid server name.')
-            if option in ('3', 'add_monitoring'):
+            if option == '3':
                 require(name not in data['hosts'], 'Server already exists.')
                 data['hosts'][name] = {'server_id': uuid.uuid4().hex}
-                if option == 'add_monitoring':
-                    data['hosts'][name]['server_management'] = MONITORING_MODE
                 credential_plan = self.edit(data, name, new=True, terminal=terminal)
             else:
                 require(name in data['hosts'], 'Unknown server.')
@@ -1469,16 +1529,16 @@ class Manager:
                     require(confirm(terminal, 'Replacement creates a new logical server ID. Continue?'), 'Replacement cancelled.')
                     v = data['hosts'][name]
                     v['server_id'] = uuid.uuid4().hex
-                    for key in ('controller_host_key', 'controller_key_id', 'controller_key_name', 'controller_auth_mode', 'controller_login_private_key', 'ansible_ssh_private_key_file'):
+                    if v.get('controller_trust_mode') in ('pinned', 'automatic'):
+                        for key in TRUST:
+                            v.pop(key, None)
+                    for key in ('controller_trust_mode', 'controller_host_key', 'controller_key_id', 'controller_key_name', 'controller_auth_mode', 'controller_login_private_key', 'ansible_ssh_private_key_file'):
                         v.pop(key, None)
                     credential_plan = self.edit(data, name, new=True, terminal=terminal, replacing=True)
         else:
             print('Unknown choice'); return
         if self.active.exists():
-            for n, v in managed_hosts(data).items():
-                if not v.get('controller_host_key'):
-                    print('Verified pin required for', n)
-                    self.pin(data, n)
+            enable_automatic_trust(data)
         terminal.heading('Review candidate', f"{len(data['hosts'])} hosts / {len(data['groups'])} groups")
         # Show changed entries and full direct memberships, including removals.
         changed = sorted(n for n, v in data['hosts'].items()
@@ -1497,7 +1557,7 @@ class Manager:
             terminal.note('No host changes.', 'yellow')
         if confirm(terminal, 'Commit inventory change?'):
             if self.active.exists():
-                require_managed_pins(data)
+                require_managed_trust(data)
             # Encryption is prepared before any inventory writes. Only ciphertext
             # is staged and restored if the inventory transaction fails.
             credential_change = self.credential_update(credential_plan)

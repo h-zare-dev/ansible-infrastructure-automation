@@ -112,7 +112,7 @@ class InventoryTests(unittest.TestCase):
         self.assertIn('192.0.2.10 ssh-ed25519 ', self.manager.known.read_text())
         self.assertTrue(self.manager.load()['hosts']['node-01']['ansible_host_key_checking'])
         old.atomic_bytes(self.manager.active, b'managed\n', 0o600)
-        with self.assertRaisesRegex(old.BackupError, 'verified pins'):
+        with self.assertRaisesRegex(old.BackupError, 'pinned or automatic SSH trust'):
             self.manager.active_path()
 
     def vault_fixture(self):
@@ -195,8 +195,9 @@ class InventoryTests(unittest.TestCase):
             self.manager.run_action('bulk_pin', ui.Terminal())
         self.assertEqual(saved, self.manager.managed.read_bytes())
         self.assertEqual(saved_pins, self.manager.known.read_bytes())
-        with self.assertRaisesRegex(old.BackupError, '1 of 4 servers are unpinned'):
+        with mock.patch('builtins.input', return_value='n'), redirect_stdout(io.StringIO()):
             self.manager.run_action('9', ui.Terminal())
+        self.assertFalse(self.manager.active.exists())
         out = io.StringIO()
         with redirect_stdout(out):
             self.manager.run_action('pin_status', ui.Terminal())
@@ -210,6 +211,87 @@ class InventoryTests(unittest.TestCase):
             self.manager.run_action('9', ui.Terminal())
         self.assertEqual(self.manager.active_path(), self.manager.managed)
 
+    def test_activation_automatic_trust_keeps_pins_and_readdress_identity(self):
+        data = self.manager.load()
+        key = self.public_fixture('optional-pin')
+        data['hosts']['node-01'] = im.bind_verified_pin(data['hosts']['node-01'], 'node-01', {}, key)
+        self.manager.commit(data, im.digest(self.manager.managed.read_bytes()))
+        with mock.patch('builtins.input', return_value='y'), redirect_stdout(io.StringIO()):
+            self.manager.run_action('9', ui.Terminal())
+        self.assertEqual(self.manager.active_path(), self.manager.managed)
+        data = self.manager.load()
+        self.assertEqual(ui.trust_label(data['hosts']['node-01']), 'PINNED')
+        v = data['hosts']['node-02']
+        self.assertEqual(ui.trust_label(v), 'AUTOMATIC')
+        sid = v['server_id']
+        cache = self.manager.auto_known / sid
+        self.assertEqual(cache.read_bytes(), b'')
+        observed = ('controller-' + sid + ' ' + self.public_fixture('observed') + '\n').encode()
+        cache.write_bytes(observed)
+        data['hosts']['node-01']['ansible_host'] = '192.0.2.80'
+        v['ansible_host'] = '192.0.2.81'
+        self.manager.commit(data, im.digest(self.manager.managed.read_bytes()))
+        self.assertEqual(cache.read_bytes(), observed)
+        self.assertIn('192.0.2.80 ' + key, self.manager.known.read_text())
+        self.assertEqual(self.manager.active_path(), self.manager.managed)
+        name = 'inventory/.manager/auto_known_hosts/' + sid
+        self.assertTrue(bundle.allowed(name))
+        paths = mock.Mock(repository=self.root)
+        self.assertIn(name, bundle.collect(paths))
+        self.assertEqual(bundle.read_extra(paths, name), observed)
+        cache.unlink()
+        with self.assertRaises((old.BackupError, OSError)):
+            self.manager.active_path()
+
+    def test_confirmed_replace_gives_only_replaced_host_fresh_trust(self):
+        with mock.patch('builtins.input', return_value='y'), redirect_stdout(io.StringIO()):
+            self.manager.run_action('9', ui.Terminal())
+        before = self.manager.load()
+        old_id = before['hosts']['node-02']['server_id']
+        old_cache = self.manager.auto_known / old_id
+        old_cache.write_bytes(b'old observed identity\n')
+        other_id = before['hosts']['node-01']['server_id']
+        other_cache = self.manager.auto_known / other_id
+        other_cache.write_bytes(b'other observed identity\n')
+        def answer(prompt):
+            if 'Server number' in prompt:
+                return 'node-02'
+            if 'Replacement creates' in prompt or 'Commit inventory change' in prompt:
+                return 'y'
+            return ''
+        with mock.patch('builtins.input', side_effect=answer), \
+             mock.patch.object(im.getpass, 'getpass', return_value=''), redirect_stdout(io.StringIO()):
+            self.manager.run_action('15', ui.Terminal())
+        after = self.manager.load()
+        new_id = after['hosts']['node-02']['server_id']
+        self.assertNotEqual(new_id, old_id)
+        self.assertEqual((self.manager.auto_known / new_id).read_bytes(), b'')
+        self.assertEqual(old_cache.read_bytes(), b'old observed identity\n')
+        self.assertEqual(other_cache.read_bytes(), b'other observed identity\n')
+        self.assertEqual(after['hosts']['node-01'], before['hosts']['node-01'])
+        self.assertEqual(self.manager.active_path(), self.manager.managed)
+
+    def test_bulk_numbered_groups_add_remove_and_monitoring(self):
+        data = self.manager.load()
+        groups = sorted({g for g in data['groups'] if not g.startswith(im.AUTO_PREFIX)} | {'monitoring'})
+        common = str(groups.index('common') + 1)
+        ssh = str(groups.index('ssh_ubuntu') + 1)
+        monitor = str(groups.index('monitoring') + 1)
+        out = io.StringIO()
+        with mock.patch('builtins.input', side_effect=['node-01,node-04', '1', '99', common + ',' + ssh, 'y']), redirect_stdout(out):
+            self.manager.run_action('13', ui.Terminal())
+        data = self.manager.load()
+        for name in ('node-01', 'node-04'):
+            self.assertTrue({'common', 'ssh_ubuntu'} <= set(im.memberships(data, name)))
+        self.assertIn('selected servers are members', out.getvalue())
+        with mock.patch('builtins.input', side_effect=['node-01,node-04', '2', ssh, 'y']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('13', ui.Terminal())
+        self.assertNotIn('ssh_ubuntu', im.memberships(self.manager.load(), 'node-04'))
+        with mock.patch('builtins.input', side_effect=['node-04', '1', monitor, 'y']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('13', ui.Terminal())
+        self.assertEqual(im.memberships(self.manager.load(), 'node-04'), ['monitoring'])
+        self.assertNotIn('node-04', im.effective_inventory(self.manager.managed)['_meta']['hostvars'])
+
     def test_monitoring_only_migration_activation_and_targets(self):
         data = self.manager.load()
         legacy = self.manager.legacy.read_bytes()
@@ -220,19 +302,20 @@ class InventoryTests(unittest.TestCase):
         source.write_text(''.join(f"{data['hosts'][name]['ansible_host']} {key}\n"
                                   for name, key in zip(sorted(data['hosts'])[:3], keys)))
         self.assertIn('3/4 pinned', self.bulk_import(source))
-        with self.assertRaisesRegex(old.BackupError, '1 of 4 servers are unpinned'):
+        with mock.patch('builtins.input', return_value='n'), redirect_stdout(io.StringIO()):
             self.manager.run_action('9', ui.Terminal())
+        self.assertFalse(self.manager.active.exists())
         # Blank defaults to No. Conversion is a local, transactional change.
         before = self.manager.managed.read_bytes()
-        with mock.patch('builtins.input', side_effect=['node-04', '2', '']), redirect_stdout(io.StringIO()):
-            self.manager.run_action('management_mode', ui.Terminal())
+        with mock.patch('builtins.input', side_effect=['node-04', '', '', '', '', '', '', '', 'monitoring', '', '']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('4', ui.Terminal())
         self.assertEqual(self.manager.managed.read_bytes(), before)
-        with mock.patch('builtins.input', side_effect=['node-04', '2', 'invalid', 'Y']), redirect_stdout(io.StringIO()):
-            self.manager.run_action('management_mode', ui.Terminal())
+        with mock.patch('builtins.input', side_effect=['node-04', '', '', '', '', '', '', '', 'common,monitoring', 'monitoring', '', 'invalid', 'Y']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('4', ui.Terminal())
         data = self.manager.load()
         self.assertEqual(data['hosts']['node-04']['server_id'], sid)
         self.assertEqual(ui.trust_label(data['hosts']['node-04']), 'MONITORING ONLY')
-        self.assertEqual(im.memberships(data, 'node-04'), [])
+        self.assertEqual(im.memberships(data, 'node-04'), ['monitoring'])
         self.assertEqual(self.manager.legacy.read_bytes(), legacy)
         self.assertNotIn('203.0.113.10', self.manager.known.read_text())
         effective = im.effective_inventory(self.manager.managed)
@@ -245,7 +328,7 @@ class InventoryTests(unittest.TestCase):
             with mock.patch('builtins.input', return_value='node-04'), redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(old.BackupError, 'Monitoring-only'):
                     self.manager.run_action(action, ui.Terminal())
-        with mock.patch('builtins.input', side_effect=['node-04', 'common', 'add']), redirect_stdout(io.StringIO()):
+        with mock.patch('builtins.input', side_effect=['node-04', '1', str(sorted(set(data['groups']) - {g for g in data['groups'] if g.startswith(im.AUTO_PREFIX)} | {'monitoring'}).index('common') + 1)]), redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(old.BackupError, 'Monitoring-only'):
                 self.manager.run_action('13', ui.Terminal())
         with mock.patch('builtins.input', return_value='y'), redirect_stdout(io.StringIO()):
@@ -301,12 +384,14 @@ class InventoryTests(unittest.TestCase):
             self.assertIn('localhost', result.stdout)
 
     def test_add_monitoring_only_defaults_and_exclusion_from_pin_import(self):
-        with mock.patch('builtins.input', side_effect=['external', '2001:db8::44', '', '', '', '', '', 'y']), \
+        with mock.patch('builtins.input', side_effect=['external', '2001:db8::44', '', '', '', '', '', '', 'monitoring', '', 'y']) as prompts, \
              mock.patch.object(im.getpass, 'getpass', side_effect=AssertionError('No SSH credential prompt')), \
              redirect_stdout(io.StringIO()):
-            self.manager.run_action('add_monitoring', ui.Terminal())
+            self.manager.run_action('3', ui.Terminal())
         data = self.manager.load()
         v = data['hosts']['external']
+        self.assertFalse(any('SSH port' in call.args[0] or 'Authentication method' in call.args[0] for call in prompts.call_args_list))
+        self.assertNotIn('add_monitoring', [item[4] for item in ui.PAGES['Servers']])
         self.assertEqual((v['server_country'], v['server_location'], v['server_kind']), ('DE', 'Germany', 'VPS'))
         self.assertEqual(ui.auth_label(v), 'Not used (monitoring only)')
         self.assertNotIn('external', im.effective_inventory(self.manager.managed)['_meta']['hostvars'])
@@ -327,7 +412,7 @@ class InventoryTests(unittest.TestCase):
             im.validate(bad)
 
     def test_new_managed_defaults_saved_without_relabeling_existing_hosts(self):
-        answers = ['defaults-node', '192.0.2.99', '', '', '', '1', '', '', '', '', '', '', '', '', 'y']
+        answers = ['defaults-node', '192.0.2.99', '', '', '', '', '', '', '', '', '', '', '1', '', 'y']
         with mock.patch('builtins.input', side_effect=answers), \
              mock.patch.object(im.getpass, 'getpass', return_value=''), redirect_stdout(io.StringIO()):
             self.manager.run_action('3', ui.Terminal())
@@ -519,8 +604,8 @@ class InventoryTests(unittest.TestCase):
             self.manager.run_action('named_keys', ui.Terminal())
         # New server with an OVH login key, preset deployment/profiles, no manual
         # secrets, default functional memberships, optional metadata skipped.
-        answers = ['new-server', '192.0.2.99', '', '3', 'ubuntu', '2', '2', '3',
-                   'DE', 'Frankfurt', 'VPS', '2', '3,11,16', '', '', 'y']
+        answers = ['new-server', '192.0.2.99', '3', 'DE', 'Frankfurt', 'VPS', '2', '3,11,16', '', '',
+                   '', 'ubuntu', '2', '2', '3', 'y']
         with mock.patch('builtins.input', side_effect=answers), \
              mock.patch.object(im.getpass, 'getpass', side_effect=AssertionError('Unexpected password prompt')), \
              redirect_stdout(io.StringIO()):
@@ -532,7 +617,7 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(v['performance_profile'], 'tcp_endpoint')
         self.assertEqual(v['server_maintenance_group'], 'batch_1')
         encrypted = self.manager.credentials.read_bytes()
-        answers = ['new-server', '', '', '', '', '', '', '', '', '', '', '', '', 'y']
+        answers = ['new-server', '', '', '', '', '', '', '', '', '', '', '', '0', 'y']
         with mock.patch('builtins.input', side_effect=answers), \
              mock.patch.object(im.getpass, 'getpass', side_effect=AssertionError('Unexpected password prompt')), \
              redirect_stdout(io.StringIO()):
@@ -603,14 +688,14 @@ class InventoryTests(unittest.TestCase):
         answers = [
             'NODE-01', 'common', 'lab-new',
             '999.999.999.999', 'http://example.test', '192.0.2.10',
-            'abc', '65536', '', ':back', '192.0.2.99', '2222',
-            '99', '2', 'root user', '',
-            '99', '1', '',
+            '99', '2',
             '+49', 'ZZ', 'de', 'Frankfurt\x1b[2J', 'Frankfurt',
             'VPS', '99', '5',
             '99', '3,4', '3,10,16',
-            'meta_provider_aws', 'bad group', 'node-01', '2,3',
-            'y', '8 cores', 'pool-1', 'y',
+            'meta_provider_aws', 'bad group', 'node-01', 'common,monitoring', 'common',
+            'y', '8 cores', 'pool-1',
+            'abc', '65536', '', ':back', '192.0.2.99', '2222',
+            'root user', '', '99', '1', '', 'y',
         ]
         out = io.StringIO()
         with mock.patch('builtins.input', side_effect=answers) as prompts, \
@@ -620,8 +705,8 @@ class InventoryTests(unittest.TestCase):
         # Verify the same prompt is repeated immediately, not at form completion.
         asked = [call.args[0] for call in prompts.call_args_list]
         self.assertEqual(len(asked), len(answers))
-        for first, last in ((0, 2), (3, 5), (6, 9), (12, 13), (14, 15),
-                            (16, 17), (19, 21), (22, 23), (25, 26), (27, 29), (30, 33)):
+        for first, last in ((0, 2), (3, 5), (6, 7), (8, 10), (11, 12),
+                            (14, 15), (16, 18), (19, 23), (27, 30), (33, 34), (35, 36)):
             self.assertEqual(len(set(asked[first:last + 1])), 1, asked[first:last + 1])
         self.assertIn('Invalid country', out.getvalue())
         self.assertIn('SSH endpoint already belongs', out.getvalue())
@@ -647,7 +732,7 @@ class InventoryTests(unittest.TestCase):
 
     def test_cancel_during_retry_does_not_save_partial_entry(self):
         before = self.manager.managed.read_bytes()
-        with mock.patch('builtins.input', side_effect=['lab-new', '192.0.2.99', '', '2', '', '1', '', '+49', KeyboardInterrupt]), \
+        with mock.patch('builtins.input', side_effect=['lab-new', '192.0.2.99', '2', '+49', KeyboardInterrupt]), \
              mock.patch.object(im.getpass, 'getpass', return_value='fixture-secret'), \
              mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(io.StringIO()):
             with self.assertRaises(KeyboardInterrupt):
@@ -657,8 +742,7 @@ class InventoryTests(unittest.TestCase):
 
     def test_edit_retry_retains_existing_connection_and_identity(self):
         before = self.manager.load()
-        answers = ['9999', 'node-01', 'bad host', '', '65536', '', '99', '', '', '', '+49', 'FR',
-                   '', '', '', '', '', '', 'y']
+        answers = ['9999', 'node-01', 'bad host', '', '99', '', '+49', 'FR', '', '', '', '', '', '', '65536', '', '', '0', 'y']
         with mock.patch('builtins.input', side_effect=answers), \
              mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(io.StringIO()):
             self.manager.run_action('4', ui.Terminal())
@@ -703,12 +787,12 @@ class InventoryTests(unittest.TestCase):
             im.validate_form_endpoint('2001:db8::1', 22, data, 'second')
         self.assertEqual(im.validate_form_endpoint('2001:db8::1', 2222, data, 'second'), 2222)
 
-    def test_menu_activation_error_is_visible_and_back_works(self):
+    def test_menu_activation_defaults_to_no_and_back_works(self):
         out = io.StringIO()
-        with mock.patch('builtins.input', side_effect=['5', '4', '0', '0']), \
+        with mock.patch('builtins.input', side_effect=['5', '4', 'n', '', '0', '0']), \
              mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
             self.manager.menu()
-        self.assertIn('All active hosts must have verified pins', out.getvalue())
+        self.assertIn('Selection unchanged', out.getvalue())
         self.assertFalse(self.manager.active.exists())
 
     def test_menu_status_detects_legacy_drift_without_mutation(self):

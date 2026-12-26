@@ -19,10 +19,10 @@ milestones), including adaptive Optimize and Inventory Manager refinements.
 - Interactive inventory manager with stable server IDs, provider/deployment/
   performance profiles, multiple group memberships, bulk CSV import and
   shadow INI-to-YAML migration with effective-variable parity checks.
-- Opt-in pinned SSH identity policy, independently verified host keys,
+- Automatic SSH identity trust on first use for managed YAML, optional independently verified manual pins,
   per-host encrypted initial/sudo credentials and imported private login keys.
   Preserve emergency authorized keys and verify key-only privileged access
-  before pinned SSH hardening.
+  before managed SSH hardening.
 - Optional format-3 encrypted controller backup with managed inventory,
   trust, per-host Vault, profiles and overrides; retain format-2 recovery.
 
@@ -32,10 +32,12 @@ milestones), including adaptive Optimize and Inventory Manager refinements.
   detection, targeted verification and private last-transaction rollback.
   Existing inventories retain legacy defaults; live qdisc and CPU steering
   changes are excluded from this phase.
-- Explicit monitoring-only server mode: keep independent exporter targets in
+- Select the monitoring functional group in Add/Edit (or numbered bulk membership): keep independent exporter targets in
   the managed YAML catalog and Inventory Manager without exposing them as
   Ansible execution hosts or requiring SSH pins/credentials. Refresh Prometheus
   targets with the controller-only monitoring-targets playbook.
+- Numbered multi-select bulk group membership; no manual group-name entry.
+  Preserve SSH identities on address changes; confirmed Replace starts a new identity.
 
 - Bulk import independently verified public SSH host keys from a selected
   OpenSSH known_hosts file and view per-server pin status. Match exact

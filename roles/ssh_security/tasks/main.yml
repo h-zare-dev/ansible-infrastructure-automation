@@ -11,7 +11,7 @@
   ansible.posix.authorized_key:
     user: "{{ ssh_security_root_user }}"
     state: present
-    exclusive: "{{ (controller_trust_mode | default('legacy')) != 'pinned' }}"
+    exclusive: "{{ (controller_trust_mode | default('legacy')) not in ['pinned', 'automatic'] }}"
     key: "{{ lookup('file', ssh_security_public_key_path) }}"
 
 - name: Check whether ubuntu user exists
@@ -35,15 +35,15 @@
   ansible.posix.authorized_key:
     user: "{{ ssh_security_ubuntu_user }}"
     state: present
-    exclusive: "{{ (controller_trust_mode | default('legacy')) != 'pinned' }}"
+    exclusive: "{{ (controller_trust_mode | default('legacy')) not in ['pinned', 'automatic'] }}"
     key: "{{ lookup('file', ssh_security_public_key_path) }}"
   when: ssh_security_ubuntu_check.rc == 0
 
-# Pinned mode stages keys without deleting emergency access. Verify a fresh
+# Managed trust modes stage keys without deleting emergency access. Verify a fresh
 # SSH session and privilege escalation before modifying sshd configuration.
-- name: Verify pinned SSH access before restricting authentication
+- name: Verify managed SSH access before restricting authentication
   when:
-    - (controller_trust_mode | default('legacy')) == 'pinned'
+    - (controller_trust_mode | default('legacy')) in ['pinned', 'automatic']
     - not ansible_check_mode
   block:
     - name: Close previous SSH connection

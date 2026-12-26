@@ -60,13 +60,11 @@ PAGES = {
         ('3', 'Rename server', 'Keep its logical identity', 'yellow', '5'),
         ('4', 'Remove server', 'Remove inventory membership only', 'red', '6'),
         ('5', 'Replace server', 'New identity for a replacement machine', 'red', '15'),
-        ('6', 'Change management mode', 'Managed SSH or monitoring-only (no SSH)', 'yellow', 'management_mode'),
-        ('7', 'Add monitoring-only server', 'Register an existing exporter without managing the server', 'green', 'add_monitoring'),
     ],
     'Groups & profiles': [
         ('1', 'Browse groups', 'Direct members, child groups and metadata groups', 'cyan', 'groups'),
         ('2', 'Manage profiles', 'Provider, deployment, performance, maintenance and environment', 'green', '11'),
-        ('3', 'Bulk group membership', 'Add or remove multiple servers from a group', 'yellow', '13'),
+        ('3', 'Bulk group membership', 'Select servers and groups to add or remove', 'yellow', '13'),
     ],
     'SSH & credentials': [
         ('1', 'Pin SSH host key', 'Verify identity against the provider console', 'green', '7'),
@@ -80,7 +78,7 @@ PAGES = {
         ('1', 'Import classic INI', 'Create a staged YAML inventory', 'green', '2'),
         ('2', 'Bulk CSV import', 'Add servers from non-secret CSV metadata', 'green', '12'),
         ('3', 'Validate managed YAML', 'Verify local inventory, effective variables and pins', 'cyan', 'validate'),
-        ('4', 'Activate managed YAML', 'Requires verified pins for managed servers only', 'magenta', '9'),
+        ('4', 'Activate managed YAML', 'Automatic SSH trust; manual pins optional', 'magenta', '9'),
         ('5', 'Switch to Classic', 'Select original INI; no files are deleted', 'yellow', '10'),
     ],
 }
@@ -236,12 +234,16 @@ FIELDS = (
 
 
 def direct_groups(data, name):
+    if data['hosts'].get(name, {}).get('server_management') == 'monitoring_only':
+        return ['monitoring']
     return sorted(g for g, spec in data['groups'].items() if name in spec['hosts'])
 
 
 def trust_label(variables):
     if variables.get('server_management') == 'monitoring_only':
         return 'MONITORING ONLY'
+    if variables.get('controller_trust_mode') == 'automatic':
+        return 'AUTOMATIC'
     return 'PINNED' if variables.get('controller_host_key') and variables.get('controller_trust_mode') == 'pinned' else 'UNPINNED'
 
 
@@ -363,6 +365,9 @@ def show_profiles(ui, profiles):
 def show_groups(ui, data):
     rows = [(name, len(spec['hosts']), ', '.join(spec['children']) or '—',
              ', '.join(spec['hosts']) or '—') for name, spec in sorted(data['groups'].items())]
+    monitors = sorted(n for n,v in data['hosts'].items() if v.get('server_management') == 'monitoring_only')
+    if monitors or 'monitoring' not in data['groups']:
+        rows.append(('monitoring (catalog only)', len(monitors), '—', ', '.join(monitors) or '—'))
     ui.table(('Group', 'Direct hosts', 'Child groups', 'Members'), rows)
 
 
@@ -428,7 +433,7 @@ def help_page(ui, directory, vault_file):
                ' --vault-password-file ' + shlex.quote(str(vault_file)))
     ui.heading('First-time migration')
     ui.note('1. Import classic INI (or use your existing staged YAML). 2. Review servers and groups. '
-            '3. Mark monitoring-only servers; pin managed hosts against a trusted provider fingerprint. 4. Validate and activate explicitly.', 'white')
+            '3. Select monitoring alone in Add/Edit server for monitoring-only; manual pins are optional. 4. Validate and activate explicitly.', 'white')
     ui.heading('Commands from the repository root')
     for example in (command + ' menu', command + ' validate', command + ' path',
                     'export ANSIBLE_INVENTORY="$(' + command + ' path)"',

@@ -722,7 +722,7 @@ This keeps monitoring discovery aligned with infrastructure state rather than re
 In managed YAML, independently administered servers can be registered as
 [monitoring-only records](docs/infrastructure-foundation.md#monitoring-only-servers).
 They remain in the Inventory Manager and Prometheus targets, but are never
-Ansible execution hosts and do not require SSH credentials or pins. Refresh the
+Ansible execution hosts and do not require SSH credentials or pins. Select the numbered monitoring group alone in the normal Add/Edit wizard (or bulk group membership). Manual pins are optional for managed YAML; otherwise OpenSSH records the first observed identity and rejects unexpected key changes. Refresh the
 target file without SSH or remote provisioning:
 
 ```bash

@@ -19,15 +19,15 @@ The Linux module samples `/proc` and `/sys`, optionally reads `ip`/`tc` and read
 
 ## A1 · SSH trust and credentials
 
-Existing INI commands keep the documented legacy behavior, including `host_key_checking=False` and the manual-bootstrap reset of ordinary `known_hosts`. That legacy path is **not hardened**. Do not use it as a fallback after an unexpected fingerprint mismatch. The managed inventory uses a separate private `.manager/known_hosts` file and explicit strict OpenSSH options for each pinned host; it disables multiplexing so an old connection cannot hide an identity change. The normal controller SSH shortcuts remain independent and do not inherit this dedicated trust file automatically.
+Existing INI commands keep the documented legacy behavior, including `host_key_checking=False` and the manual-bootstrap reset of ordinary `known_hosts`. That legacy path is **not hardened**. Do not use it as a fallback after an unexpected fingerprint mismatch. Managed YAML uses automatic SSH trust by default unless a manual verified pin exists. Automatic trust stores the first observed key in a private `.manager/auto_known_hosts/<server_id>` file using OpenSSH `accept-new` and a stable host-key alias; later key changes are refused. This is trust on first use, not independent identity verification: a malicious first connection can be trusted. Manual verified pins remain optional and use a separate `.manager/known_hosts` file with strict checking; it disables multiplexing so an old connection cannot hide an identity change. The normal controller SSH shortcuts remain independent and do not inherit this dedicated trust file automatically.
 
 1. Import the INI in shadow mode (see A2). Keep a verified backup and console access.
-2. In the manager, choose Pin key. On the server's independently trusted provider console, run
+2. Optionally, in the manager, choose Pin key. On the server's independently trusted provider console, run
    `awk '{print $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub` to obtain the two fields and
    `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` to obtain the SHA256 fingerprint.
    The server's host key is different from the controller's SSH login key. Obtain the public host key and its SHA256 fingerprint through an independently trusted provider console or server provisioning channel; never trust an unauthenticated network scan as the sole source. Supply the key and independently obtained fingerprint. Mismatches and conflicting effective SSH options are rejected.
-3. Pin all managed SSH hosts before activating the managed inventory; monitoring-only records are excluded. Test a read-only Audit on one host. Change the pin only after independently verifying a rebuild or readdress. Removal removes the matching entry from the dedicated trust file, never the provider resource or unrelated OpenSSH trust.
-4. Pinned Bootstrap skips the global known-hosts reset. SSH hardening preserves other authorized keys, stages the official key and verifies key-only login with effective root privilege using a new session before writing sshd configuration. Existing SSH handler validation/reconnect and marker ordering remain. Review the real SSH server's effective config, emergency access and sudo policy on a canary before rolling out. This is a staged migration, not a guarantee of reconnect if an external provider/firewall or sshd policy changes concurrently.
+3. Activate the managed inventory explicitly; unpinned managed hosts receive automatic trust, while existing verified pins are preserved. Monitoring-only records are excluded from SSH. Test a read-only Audit on a disposable host first. An unexpected host-key mismatch requires independent investigation. Removal removes the matching active pin, never the provider resource or unrelated OpenSSH trust.
+4. Managed Bootstrap skips the global known-hosts reset. SSH hardening preserves other authorized keys, stages the official key and verifies key-only login with effective root privilege using a new session before writing sshd configuration. Existing SSH handler validation/reconnect and marker ordering remain. Review the real SSH server's effective config, emergency access and sudo policy on a canary before rolling out. This is a staged migration, not a guarantee of reconnect if an external provider/firewall or sshd policy changes concurrently.
 
 
 ### Bulk host-key migration
@@ -63,17 +63,16 @@ verified. Only READY hosts are changed; the existing transactional pin/inventory
 write and effective-variable validation apply. Cancellation writes nothing.
 The **Pin status [6]** view reports pinned and remaining hosts; verify missing or
 ambiguous identities with the provider console and use single pin or another
-verified source. Bulk import never activates managed YAML. Once all managed SSH hosts are pinned,
-use the existing explicit Activate action. Do not infer identity merely from
+verified source. Bulk import never activates managed YAML. Manual pins are optional; use the existing explicit Activate action even when some or all managed SSH hosts are not pinned. Do not infer identity merely from
 successful SSH login using an Ansible key.
 
-The Add/Edit wizard and SSH & credentials menu share the same authentication selector. Password input is hidden. Enter under Password inherits the existing shared Vault password; a non-empty password is an encrypted server-specific override. Explicit SSH key selection records an empty SSH password (key-only, no password fallback in Auto Bootstrap). For non-root or inherited users, the sudo credential selector offers shared Vault, a custom encrypted sudo password, or passwordless sudo. Per-server overrides are stored in `inventory/group_vars/all/host_credentials.yml`, indexed by immutable server ID. No plaintext password is stored in managed YAML, command arguments, or normal output. The credential update is prepared as ciphertext only after confirmation and rolled back on a failed inventory commit. Existing per-server login-key imports remain supported. Named login keys live in private `.manager/named_keys/<name>` files and may be reused by multiple hosts. Key registration copies an existing operator-owned unencrypted private key; it does not install keys remotely. Use an operator-controlled SSH agent for passphrase-protected keys. Bootstrap honors the selected login-key reference and existing encrypted credential behavior; Auto Bootstrap's separate official controller-key provisioning gate is unchanged. Pinned inventory supplies the per-host sudo credential to ordinary Ansible operations. Do not embed cleartext passwords or arbitrary commands in inventory variables.
+The Add/Edit wizard and SSH & credentials menu share the same authentication selector. Password input is hidden. Enter under Password inherits the existing shared Vault password; a non-empty password is an encrypted server-specific override. Explicit SSH key selection records an empty SSH password (key-only, no password fallback in Auto Bootstrap). For non-root or inherited users, the sudo credential selector offers shared Vault, a custom encrypted sudo password, or passwordless sudo. Per-server overrides are stored in `inventory/group_vars/all/host_credentials.yml`, indexed by immutable server ID. No plaintext password is stored in managed YAML, command arguments, or normal output. The credential update is prepared as ciphertext only after confirmation and rolled back on a failed inventory commit. Existing per-server login-key imports remain supported. Named login keys live in private `.manager/named_keys/<name>` files and may be reused by multiple hosts. Key registration copies an existing operator-owned unencrypted private key; it does not install keys remotely. Use an operator-controlled SSH agent for passphrase-protected keys. Bootstrap honors the selected login-key reference and existing encrypted credential behavior; Auto Bootstrap's separate official controller-key provisioning gate is unchanged. Managed trust supplies the per-host sudo credential to ordinary Ansible operations. Do not embed cleartext passwords or arbitrary commands in inventory variables.
 
-A readdress preserves the ID but invalidates the old pin. Replace creates a new logical ID and requires a new pin/credentials. Decommission removes inventory membership; old local credentials are retained for recovery until the operator explicitly retires them. No provider API deletion. Upstream unsigned release artifacts, shared delegated writes, existing watchdog restart policy and firewall ownership are reviewed below; cryptographic upstream verification and global restart coordinator are outside this migration.
+A readdress preserves the ID and the existing verified pin or automatic identity, so a changed host key remains blocked. After verifying an intentional reinstall or replacement through the provider, use Replace to create a new logical ID and review credentials; its first SSH connection records a new key unless manually pinned first. Old automatic trust files remain local for recovery. Decommission removes inventory membership; old local credentials are retained for recovery until the operator explicitly retires them. No provider API deletion. Upstream unsigned release artifacts, shared delegated writes, existing watchdog restart policy and firewall ownership are reviewed below; cryptographic upstream verification and global restart coordinator are outside this migration.
 
 ### Recovery
 
-The existing backup menus, age encryption, optional Telegram upload and timer remain. Format 2 archives remain readable/writable for legacy-only inventories. Format 3 is selected when additional private state exists and includes the original INI, managed YAML, source digest, active selection, pins, custom profiles, imported per-host and reusable named login keys, encrypted per-host Vault and private host/group overrides (including archived overrides for removed hosts). Only allowlisted paths are accepted. Symlinks, duplicate entries, unsafe paths, oversize archives and missing required managed state fail verification. Restored data is validated in private staging using the archive's Vault password and Ansible tooling before files are created; aliases are regenerated for the selected inventory. Restore still refuses to overwrite an existing destination and does not run remote provisioning. Manually referenced keys outside the manager, operator SSH configuration, and arbitrary external files are not included. Verify them independently. Existing format-1 archives use the documented legacy recovery path.
+The existing backup menus, age encryption, optional Telegram upload and timer remain. Format 2 archives remain readable/writable for legacy-only inventories. Format 3 is selected when additional private state exists and includes the original INI, managed YAML, source digest, active selection, pins, per-ID automatic trust files, custom profiles, imported per-host and reusable named login keys, encrypted per-host Vault and private host/group overrides (including archived overrides for removed hosts). Only allowlisted paths are accepted. Symlinks, duplicate entries, unsafe paths, oversize archives and missing required managed state fail verification. Restored data is validated in private staging using the archive's Vault password and Ansible tooling before files are created; aliases are regenerated for the selected inventory. Restore still refuses to overwrite an existing destination and does not run remote provisioning. Manually referenced keys outside the manager, operator SSH configuration, and arbitrary external files are not included. Verify them independently. Existing format-1 archives use the documented legacy recovery path.
 
 ## A2 · Interactive inventory and profiles
 
@@ -84,7 +83,7 @@ python3 scripts/inventory_manager.py
 # Noninteractive local import and validation, never SSH:
 python3 scripts/inventory_manager.py import
 python3 scripts/inventory_manager.py validate
-# In the manager, select Activate after classifying monitoring-only records and pinning managed hosts.
+# In the manager, select Activate after selecting monitoring-only records and optionally pinning managed hosts.
 export ANSIBLE_INVENTORY="$(python3 scripts/inventory_manager.py path)"
 ansible-inventory --graph
 ansible-playbook playbooks/operations/audit.yml --limit node-01
@@ -107,7 +106,7 @@ required; narrow terminals use a stacked layout, and redirected streams or
 | Main menu | What you can do |
 | --- | --- |
 | 1 — List / search servers | View separate Address and Port columns, provider/country, kind, deployment/performance/maintenance, functional groups (including parents), hardware, environment, location, pool and trust status. On narrow screens the metadata appears below each row, never hidden. Select a number or name for full details; type `/` to filter. |
-| 2 — Manage servers | Add, edit IP/metadata, rename, remove or replace. Existing servers can be selected by number or name. Change management mode [6] or add a monitoring-only server [7]. |
+| 2 — Manage servers | Add, edit IP/metadata, rename, remove or replace. Existing servers can be selected by number or name. Select monitoring in the normal Add/Edit group list for independent monitoring targets. |
 | 3 — Groups & profiles | Browse direct members and child groups, create provider/deployment/performance/maintenance/environment profiles, edit deployment suggestions, change membership in bulk. |
 | 4 — SSH & credentials | Pin host keys individually or in bulk from verified sources, view pin status, choose per-server authentication, import existing per-host keys and register reusable named keys. |
 | 5 — Import & migration | Import INI/CSV, validate YAML, explicitly activate it or select Classic. |
@@ -117,46 +116,52 @@ required; narrow terminals use a stacked layout, and redirected streams or
 Changes are previewed and explicitly confirmed with `[y/N]` (Enter or n cancels, y confirms); IDs are immutable except Replace.
 The Add/Edit/Replace flow is:
 
-1. Enter hostname, IP/DNS, SSH port and provider. Provider profiles list candidate SSH usernames; blank SSH login user preserves existing inventory inheritance. They do not automatically determine live login access.
-2. Select authentication:
+1. Enter hostname, IP/DNS and provider.
+2. Enter country, location and server type. New entries default to DE, Germany (only when country is DE), and VPS; press Enter to accept. Existing entries keep their actual metadata, including unknown values, until explicitly edited. Select an environment (production, development, staging, test, or a custom label); blank keeps the default/current value.
+3. Choose deployment, performance and maintenance together by comma-separated numbers from the single numbered list. At most one profile per category is allowed; omitted categories keep their defaults. Maintenance groups such as `batch_1`, `batch_2` and `manual` are labels for selecting servers for future maintenance; they do not schedule tasks or set concurrency automatically.
+4. Choose functional groups by numbers or names separated by commas. Enter accepts the highlighted selections; `:none` clears them. The PasarGuard node profile suggests `common,pasarguard_nodes,abuse_protected`; port forwarding suggests only `common,port_forward_nodes`. These are editable suggestions, not provider rules. Existing servers retain their memberships unless you explicitly change them. Choose SSH-related groups according to the host's login requirements, not its provider alone. Select `monitoring` alone for monitoring without SSH.
+5. Hardware description and pool (a logical capacity/traffic cluster) are optional advanced metadata.
+6. Only for SSH-managed servers, enter SSH port and login user/credentials. Provider profiles list candidate SSH usernames; blank SSH login user preserves existing inventory inheritance. They do not automatically determine live login access.
    - **Password:** press Enter for the shared Vault password or enter the server's own password. For non-root/inherited users, select the sudo credential separately.
    - **SSH key:** choose the existing shared controller key/configuration or a registered named key. No SSH password is requested or used as fallback in Auto Bootstrap. An explicit passwordless sudo selection is available.
-   - **Edit:** press Enter to keep existing authentication and encrypted credentials unchanged.
-3. Enter country, location and server type. New entries default to DE, Germany (only when country is DE), and VPS; press Enter to accept. Existing entries keep their actual metadata, including unknown values, until explicitly edited. Select an environment (production, development, staging, test, or a custom label); blank keeps the default/current value.
-4. Choose deployment, performance and maintenance together by comma-separated numbers from the single numbered list. At most one profile per category is allowed; omitted categories keep their defaults. Maintenance groups such as `batch_1`, `batch_2` and `manual` are labels for selecting servers for future maintenance; they do not schedule tasks or set concurrency automatically.
-5. Choose functional groups by numbers or names separated by commas. Enter accepts the highlighted selections; `:none` clears them. The PasarGuard node profile suggests `common,pasarguard_nodes,abuse_protected`; port forwarding suggests only `common,port_forward_nodes`. These are editable suggestions, not provider rules. Existing servers retain their memberships unless you explicitly change them. Choose SSH-related groups according to the host's login requirements, not its provider alone.
-6. Hardware description and pool (a logical capacity/traffic cluster) are optional advanced metadata. Review the candidate and answer y to commit.
+   - **Edit:** keep existing authentication and encrypted credentials unchanged by pressing Enter.
+7. Review the candidate and answer y to commit.
 
 Each field is validated before proceeding: hostname, IP/DNS, port range and duplicate host/port, actual ISO 3166-1 alpha-2 countries, SSH user, authentication choice, profiles and functional groups. Lowercase country codes are normalized. A rejected field is re-prompted without discarding earlier answers. Use `:back` at the port prompt to correct the address; Ctrl-C cancels unsaved changes. CSV import remains metadata-only and rejects the whole batch if any row is invalid. The final explicit commit validates the generated inventory.
 
 To register named keys before adding servers, open **SSH & credentials > Named SSH keys [4]**. Enter a unique label (for example `amazon`, `ovh`, `ansible`) and the path to the existing **private** key on the controller, not its `.pub` file. Confirm with y. The controller checks that the file is private, operator-owned and usable without a passphrase; it stores a mode-0600 copy in a mode-0700 directory. The original is unchanged. The shared controller key is always listed separately; no provider credentials are fabricated. Register once and choose the same label for any number of servers. Existing labels cannot be overwritten by this menu. Format-3 encrypted controller backup includes all registered copies.
 
-**SSH host-key pinning is separate from authentication.** UNPINNED still means that the remote host identity has not been independently verified. Managed activation still requires verified pins on every SSH-managed host. Selecting a login key does not pin the remote server, bypass verification or establish remote access. The manager itself performs no remote SSH. Passwords, private keys and raw host keys are never displayed in tables or server details. Enter returns from results; Ctrl-C cancels the current prompt and returns to the main menu. The command-line `import`, `validate` and `path` entry points remain unchanged.
+**SSH host-key pinning is separate from authentication.** UNPINNED is a staged host without a manually verified identity; activation assigns AUTOMATIC trust. Manual pins remain optional. Selecting a login key does not pin the remote server, bypass verification or establish remote access. The manager itself performs no remote SSH. Passwords, private keys and raw host keys are never displayed in tables or server details. Enter returns from results; Ctrl-C cancels the current prompt and returns to the main menu. The command-line `import`, `validate` and `path` entry points remain unchanged.
 
 ### Monitoring-only servers
 
 Keep independently administered servers in the inventory manager and Prometheus
-target list without authorizing Ansible access. In **Manage servers > Change
-management mode [6]**, select an existing server, choose **2 — Monitoring only**,
-review the change and answer `y`. New records can be created with **Add
-monitoring-only server [7]**, which asks for address and metadata, not SSH
-credentials. The table shows `MONITORING ONLY` instead of `UNPINNED`.
+target list without authorizing Ansible access. Use **Manage servers > Add server**
+or **Edit server / IP**, select the numbered **monitoring** functional group
+alone, then review and answer `y`. No separate menu or SSH authentication/port/pin
+prompt is needed. The list shows group `monitoring` and trust `MONITORING ONLY`.
+The deployment profile named monitoring remains separate: selecting a deployment
+profile is not equivalent to selecting the functional group. If an imported
+inventory already has a real execution group named monitoring, rename that
+group before using the reserved virtual group; the manager never silently
+converts legacy execution groups.
 
 The managed YAML stores these non-secret records under a reserved
 `all.vars.controller_monitoring_only_hosts` catalog, **not** under Ansible hosts
 or groups. Thus even a playbook or ad-hoc command targeting `all` cannot contact
-them using that inventory. Conversion preserves the logical ID, effective address
-and metadata, removes active execution membership and stored pin/SSH settings
+them using that inventory. Conversion preserves the logical ID, address and
+metadata, removes active execution membership and stored pin/SSH settings
 from the YAML entry, and leaves original INI, local encrypted credentials, key
-files and host overrides intact. Returning to managed mode requires reviewing
-authentication/groups and independently verifying a new pin before activation
-(or during the change if YAML is already active). Format-3 backups preserve the
-catalog in the existing managed YAML payload.
+files and host overrides intact. To manage the server again, use Edit server
+and select the desired execution groups, then review SSH credentials.
+Use **Bulk group membership** to select servers by number and choose Add/Remove,
+then select one or several existing groups using comma-separated group numbers.
+Selecting monitoring alone in bulk removes execution groups; returning to SSH
+management requires Edit so that credentials can be reviewed.
 
-Activate YAML once all managed SSH hosts have verified pins; no pin is required
-for monitoring-only records. **Classic INI is unchanged and does not implement
-these exclusions.** Do not run against Classic or the shadow inventory when you
-intend to exclude these records. The manager's list includes both modes, but
+Activate YAML even if managed hosts have no manual pins; automatic trust will
+be used. **Classic INI is unchanged and does not implement these exclusions.**
+The manager's list includes both modes, but
 `ansible-inventory --graph` intentionally contains only executable hosts.
 
 To regenerate the Prometheus file-discovery targets without running site or SSH
@@ -203,7 +208,7 @@ ansible-playbook playbooks/site.yml --list-hosts --limit pasarguard_nodes
 
 | Entry point | Targets | Main effects / boundaries |
 | --- | --- | --- |
-| Bootstrap manual | explicit `bootstrap_host`, sequential | SSH hardening and controller aliases, Cloudflare DNS, final OS update and required reboot; completion marker last. Legacy trust reset is controller-local; pinned path skips it. |
+| Bootstrap manual | explicit `bootstrap_host`, sequential | SSH hardening and controller aliases, Cloudflare DNS, final OS update and required reboot; completion marker last. Legacy trust reset is controller-local; managed trust skips it. |
 | Bootstrap auto | all inventory for discovery; verified new/partial hosts for provisioning | key/password probes, in-memory groups, no on-disk inventory change, no global reset; unreachable/review hosts excluded. |
 | Site baseline | all selected hosts | SSH configuration/handler, aliases, DNS and hostname/resolver, packages, Speedtest installation, vendor-detected FloatIP installation, monitoring target generation, ping and Iran IP policy reconciliation. |
 | Site PasarGuard | `pasarguard_nodes` | Docker, PasarGuard, watchdog and optionally abuse firewall; service and package changes possible. |
