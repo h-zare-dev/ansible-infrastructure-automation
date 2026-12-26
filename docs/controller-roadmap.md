@@ -1,25 +1,27 @@
 # Independent Ansible controller · architecture and delivery plan
 
-Proposed design only. Existing playbooks and inventory remain supported during migration. The controller owns host identity, inventory, credentials, lifecycle and remote execution. Telegram is an optional UI. Monitoring is independently deployable. Purchasing servers is outside scope.
+Living roadmap: A0–A2 are implemented; A3–A7 describe planned work. Existing playbooks and inventory remain supported during migration. The controller owns host identity, inventory, credentials, lifecycle and remote execution. Telegram is an optional UI. Monitoring is independently deployable. Purchasing servers is outside scope.
 
 ## Release roadmap
 
-The published baseline is [v1.3.0](https://github.com/h-zare-dev/ansible-infrastructure-automation/releases/tag/v1.3.0) (15 December 2026). The versions below are planning targets. Check the [changelog](../CHANGELOG.md) for what shipped.
+The previous published baseline is [v1.3.0](https://github.com/h-zare-dev/ansible-infrastructure-automation/releases/tag/v1.3.0) (15 December 2026). Infrastructure Foundation is consolidated into v1.6.0. See the [changelog](../CHANGELOG.md) and [GitHub Releases](https://github.com/h-zare-dev/ansible-infrastructure-automation/releases) for published versions; a version in the source does not itself constitute a published tag.
 
-| Target | Phase | Expected outcome |
-| --- | --- | --- |
-| `v1.4.0` | A0 | Audit Linux hosts and establish a read-only performance baseline. |
-| `v1.5.0` | A1 | Verify SSH identities and rehearse encrypted backup and recovery. |
-| `v1.6.0` | A2 | Manage inventory, groups and profiles interactively and validate INI migration. |
-| `v1.7.0` | A3 | Onboard a new host and run Bootstrap, Site, approved tuning and verification in one operation. |
-| `v1.8.0` | A4 | Measure tuning results by workload and roll out changes in small batches. |
-| `v1.9.0` | A5 | Integrate monitoring optionally while keeping standalone file discovery available. |
-| `v2.0.0` | A6 | Introduce the Enhanced Controller with local jobs, locks, history and audit records. |
-| `v2.1.0` | A7 | Add the optional Telegram interface for approved controller operations. |
+| Target | Phase | Status | Expected outcome |
+| --- | --- | --- | --- |
+| `v1.4.0` | A0 | Implemented in v1.6.0 | Audit Linux hosts and establish a read-only performance baseline. |
+| `v1.5.0` | A1 | Implemented in v1.6.0 | Automatic SSH trust, optional verified pins and encrypted backup and recovery. |
+| `v1.6.0` | A2 | Implemented in v1.6.0 | Interactive inventory, groups and profiles, validated INI migration, optional persistent selection. |
+| `v1.7.0` | A3 | Next | Onboard a new host and run Bootstrap, Site, approved tuning and verification in one operation. |
+| `v1.8.0` | A4 | Partial foundation in v1.6.0 | Measure tuning results by workload and roll out changes in small batches. |
+| `v1.9.0` | A5 | Planned | Integrate monitoring optionally while keeping standalone file discovery available. |
+| `v2.0.0` | A6 | Planned | Introduce the Enhanced Controller with local jobs, locks, history and audit records. |
+| `v2.1.0` | A7 | Planned | Add the optional Telegram interface for approved controller operations. |
 
 Classic remains available throughout the 2.x series. Enhanced works without Telegram, and only Ansible connects to managed hosts. The discovery API's `v1` identifies its own contract and is independent of the Ansible release number.
 
-A0–A2 are delivered together in the proposed v1.6.0 release candidate. See the [operator guide and acceptance criteria](infrastructure-foundation.md). The target versions remain historical milestones; v1.4.0 and v1.5.0 are not published as separate tags.
+A0–A2 are delivered together in the v1.6.0 source. The operator verified managed YAML migration, automatic selection and local target resolution, and the feature promotion passed CI. Publication is a separate step on main. See the [operator guide and acceptance criteria](infrastructure-foundation.md). The earlier target versions remain historical milestones; v1.4.0 and v1.5.0 are not separate releases.
+
+A3 is the next implementation milestone. The existing Auto Bootstrap remains supported; A3 adds provider-aware onboarding, safe first-login password changes and coordinated deployment. Adaptive Optimize report/apply/rollback is already available in v1.6.0; A4 retains measured workload validation and controlled rollout. No full-fleet post-migration deployment, independent live SSH/restore qualification or performance improvement is implied by the local inventory verification.
 
 ## Installation contract
 
@@ -39,7 +41,7 @@ Exit when repeated lab audits report zero changes, failed hosts remain visible a
 
 ## A1 · v1.5.0 · Trust, backups and recovery
 
-Plan a separately reviewed migration away from global known-host resets. Pin verified identities per host and port. Treat mismatches as a stop. Preserve authorized emergency keys and verify key-only access and required sudo in a fresh session before restricting existing access. Review supply-chain pinning, restart limits, firewall ownership and delegated writes.
+Plan a separately reviewed migration away from global known-host resets. Use automatic trust on first use for managed inventory, with optional independently verified pins per host and port. Treat mismatches as a stop. Preserve authorized emergency keys and verify key-only access and required sudo in a fresh session before restricting existing access. Review supply-chain pinning, restart limits, firewall ownership and delegated writes.
 
 Version the backup manifest before adding new persistent state. Include active inventory, host/group overrides, trusted host identities, custom profiles, encrypted credentials and mode configuration. Validate old and new archives, reject unsafe paths and duplicates, protect decryption material and test isolated restore. Cancel migration if the restored inventory differs or credentials cannot be recovered.
 
@@ -49,7 +51,7 @@ Ship a local Python wizard in Classic. Support search, preview, multi-select, ad
 
 Provider profiles set suggested usernames and image defaults. Deployment profiles select roles. Performance profiles set independently reviewed options. Preserve multiple memberships. Reject incompatible policies, especially applying geography-specific blocking to excluded hosts. Generate groups from metadata and preserve existing functional group names. Expose a final target list and effective settings before approval.
 
-Import INI in shadow mode. Compare host/group membership, inherited variables, launch targets and SSH users against the old source. Report ambiguous conversions. Lock writes, compare revisions, stage changes, validate with ansible-inventory and replace atomically. Permit one authoritative source at a time. Never regenerate over manual edits silently. Before activation prove round-trip parity and rollback to the INI snapshot.
+Import INI in shadow mode. Compare host/group membership, inherited variables, launch targets and SSH users against the old source. Report ambiguous conversions. Lock writes, compare revisions, stage changes, validate with ansible-inventory and replace atomically. Permit one selected source at a time. Never regenerate over manual edits silently. Before activation prove round-trip parity and retain the original INI. Allow explicitly enabled persistent inventory selection, honor explicit overrides and fail closed for invalid managed state.
 
 ## A3 · v1.7.0 · Onboarding and one-command deployment
 
