@@ -6,6 +6,13 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
+### Coordinated operations (v1.7–v1.9 milestones)
+
+- Add explicit deployment plans, verified completion, opt-in expired password handling, receipts and decommission previews.
+- Add a report-only watch, measured canary tuning and transaction-bound rollback.
+- Add optional local, delegated and TLS discovery, snapshot validation and a separate annotation worker.
+- See [setup and qualification limits](docs/coordinated-operations.md). No release tag or automatic rollout is implied.
+
 ## [1.6.0] - 2026-12-26
 
 Combined A0/A1/A2 Infrastructure Foundation (planned 1.4, 1.5 and 1.6

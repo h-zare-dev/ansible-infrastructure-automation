@@ -3,3 +3,11 @@ monitoring_node_exporter_package: prometheus-node-exporter
 monitoring_node_exporter_service: prometheus-node-exporter
 monitoring_targets_path: "{{ monitoring_targets_dir }}/targets.json"
 monitoring_node_exporter_port: 9100
+monitoring_discovery_mode: local
+monitoring_discovery_delegate: ""
+monitoring_discovery_become: false
+monitoring_discovery_labels: false
+monitoring_discovery_snapshot: "{{ monitoring_targets_path }}.v1"
+monitoring_panel_address: "{{ '127.0.0.1' if monitoring_discovery_mode == 'local' else '' }}"
+monitoring_panel_instance: pasarguard
+monitoring_discovery_strict: false

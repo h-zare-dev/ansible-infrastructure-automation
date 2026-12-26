@@ -1,22 +1,36 @@
 ---
-- name: Ensure Prometheus targets directory exists
-  ansible.builtin.file:
-    path: "{{ monitoring_targets_path | dirname }}"
-    state: directory
-    mode: "0755"
-  delegate_to: localhost
-  run_once: true
-  become: false
-  tags:
-    - monitoring
+- name: Publish one complete discovery snapshot
+  run_once: true  # noqa: run-once[task]
+  when: monitoring_discovery_mode != 'off'
+  tags: [monitoring]
+  block:
+    - name: Validate discovery mode and destination
+      ansible.builtin.assert:
+        that:
+          - monitoring_discovery_mode in ['local', 'delegated', 'api']
+          - monitoring_discovery_mode != 'delegated' or monitoring_discovery_delegate in groups['all']
 
-- name: Generate Prometheus targets from inventory
-  ansible.builtin.template:
-    src: targets.json.j2
-    dest: "{{ monitoring_targets_path }}"
-    mode: "0644"
-  delegate_to: localhost
-  run_once: true
-  become: false
-  tags:
-    - monitoring
+    - name: Validate and replace exporter snapshot under lock
+      noc_snapshot:
+        path: "{{ monitoring_discovery_snapshot if monitoring_discovery_mode == 'api' else monitoring_targets_path }}"
+        records: "{{ lookup('ansible.builtin.template', 'discovery.json.j2') | from_json }}"
+        full: "{{ monitoring_discovery_labels | bool or monitoring_discovery_mode == 'api' }}"
+        refresh: "{{ monitoring_discovery_mode == 'api' }}"
+      delegate_to: "{{ monitoring_discovery_delegate if monitoring_discovery_mode == 'delegated' else 'localhost' }}"
+      become: "{{ monitoring_discovery_mode == 'delegated' and monitoring_discovery_become | bool }}"
+      register: monitoring_publication
+      ignore_unreachable: true
+      no_log: true
+
+    - name: Confirm discovery destination acknowledged the write
+      ansible.builtin.assert:
+        that: monitoring_publication.count is defined
+  rescue:
+    - name: Report retryable discovery failure separately from provisioning
+      ansible.builtin.debug:
+        msg: DISCOVERY_SYNC_RETRY - verify discovery configuration and repeat only monitoring-targets.yml
+
+    - name: Signal unsuccessful standalone sync
+      ansible.builtin.fail:
+        msg: DISCOVERY_SYNC_RETRY
+      when: monitoring_discovery_strict | bool

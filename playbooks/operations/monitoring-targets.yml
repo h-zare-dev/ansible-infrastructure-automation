@@ -5,6 +5,7 @@
   gather_facts: false
   become: false
   vars:
+    monitoring_discovery_strict: true
     ansible_connection: local
     ansible_become: false
   tasks:

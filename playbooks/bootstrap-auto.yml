@@ -30,6 +30,13 @@
           {{ (bootstrap_auto_key_probe.stdout_lines | default([]) | last | default('') | trim)
              if (bootstrap_auto_key_probe.rc | default(1) | int == 0) else '' }}
 
+    - name: Stop coordinated deployment on changed SSH identity
+      ansible.builtin.fail:
+        msg: HOST_IDENTITY_CHANGED
+      when:
+        - deploy_target is defined
+        - bootstrap_auto_key_probe.msg | default('') | lower is search('host key verification failed|identification has changed|host key has changed')
+
     - name: Check hosts without working key-based access using initial password
       ansible.builtin.raw: "{{ bootstrap_probe_command }}"
       become: false
@@ -38,6 +45,7 @@
         ansible_ssh_extra_args: >-
           -o ControlMaster=no -o ControlPath=none -o BatchMode=no
           -o PreferredAuthentications=password,keyboard-interactive
+          -o NumberOfPasswordPrompts=1 -o ConnectionAttempts=1
           -o PubkeyAuthentication=no -o ConnectTimeout=8
       register: bootstrap_auto_password_probe
       changed_when: false
@@ -49,6 +57,14 @@
       # Avoid an expected SSH authentication rejection from being logged as
       # UNREACHABLE before key-authorized fresh hosts can be selected.
       when: bootstrap_auto_key_code == '' and (vault_host_credentials | default({})).get(server_id | default(''), {}).get('password', '__legacy__') != ''
+
+    - name: Require a credential when no key session or password is available
+      ansible.builtin.fail:
+        msg: PASSWORD_REQUIRED
+      when:
+        - deploy_target is defined
+        - bootstrap_auto_key_code == ''
+        - bootstrap_auto_password_probe is skipped
 
     - name: Parse initial password probe response
       ansible.builtin.set_fact:
@@ -129,6 +145,13 @@
       when:
         - bootstrap_auto_status in ['candidate', 'candidate_key', 'resume_key']
         - not (bootstrap_auto_discover_only | bool)
+
+    - name: Enable sudo for the selected non-root account after the login probes
+      ansible.builtin.set_fact:
+        ansible_become: "{{ deploy_user != 'root' }}"
+      when:
+        - deploy_target is defined
+        - deploy_user is defined
 
 # Reuse the manually tested Bootstrap workflow without repeating its roles.
 - name: Reuse manual Bootstrap on selected fresh hosts

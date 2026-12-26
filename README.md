@@ -1,6 +1,6 @@
 # Ansible Infrastructure Automation
 
-[Controller roadmap and delivery status](docs/controller-roadmap.md) · [Optional Prometheus discovery contract](docs/discovery-v1.md) — planned optional integration.
+[Controller roadmap and delivery status](docs/controller-roadmap.md) · [Optional Prometheus discovery contract](docs/discovery-v1.md) · [Coordinated operations](docs/coordinated-operations.md)
 
 [Infrastructure Foundation (v1.6.0)](docs/infrastructure-foundation.md) — read-only Audit, staged SSH trust and encrypted recovery. · [Inventory Manager — complete user guide](#inventory-manager).
 
@@ -1416,15 +1416,14 @@ This project demonstrates hands-on experience with:
 # Roadmap
 
 The Infrastructure Foundation milestones A0–A2 are consolidated in v1.6.0.
-The next planned release is v1.7.0: provider-aware onboarding, supported
-first-login password changes and one-command deployment with existing playbooks.
+A3–A5 are available together for development qualification. See [usage and safety limits](docs/coordinated-operations.md).
 
 | Version | Phase | Status |
 | --- | --- | --- |
 | v1.6.0 | A0–A2: Audit, trust/recovery, Inventory Manager and YAML selection | Implemented; see [Releases](https://github.com/h-zare-dev/ansible-infrastructure-automation/releases) for publication status |
-| v1.7.0 | A3: Onboarding and coordinated deployment | Next |
-| v1.8.0 | A4: Measured optimization and controlled rollout | Partial foundation in v1.6.0 |
-| v1.9.0 | A5: Optional monitoring integration | Planned |
+| v1.7.0 | A3: Onboarding and coordinated deployment | Development qualification |
+| v1.8.0 | A4: Measured optimization and controlled rollout | Development qualification |
+| v1.9.0 | A5: Optional monitoring integration | Development qualification |
 | v2.0.0 | A6: Enhanced Controller | Planned |
 | v2.1.0 | A7: Optional Telegram interface | Planned |
 

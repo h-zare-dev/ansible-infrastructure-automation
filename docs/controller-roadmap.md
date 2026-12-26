@@ -1,6 +1,6 @@
 # Independent Ansible controller · architecture and delivery plan
 
-Living roadmap: A0–A2 are implemented; A3–A7 describe planned work. Existing playbooks and inventory remain supported during migration. The controller owns host identity, inventory, credentials, lifecycle and remote execution. Telegram is an optional UI. Monitoring is independently deployable. Purchasing servers is outside scope.
+Living roadmap: A0–A2 are implemented; A3–A5 are in development qualification. A6–A7 are planned. Existing playbooks and inventory remain supported during migration. The controller owns host identity, inventory, credentials, lifecycle and remote execution. Telegram is an optional UI. Monitoring is independently deployable. Purchasing servers is outside scope.
 
 ## Release roadmap
 
@@ -11,9 +11,9 @@ The previous published baseline is [v1.3.0](https://github.com/h-zare-dev/ansibl
 | `v1.4.0` | A0 | Implemented in v1.6.0 | Audit Linux hosts and establish a read-only performance baseline. |
 | `v1.5.0` | A1 | Implemented in v1.6.0 | Automatic SSH trust, optional verified pins and encrypted backup and recovery. |
 | `v1.6.0` | A2 | Implemented in v1.6.0 | Interactive inventory, groups and profiles, validated INI migration, optional persistent selection. |
-| `v1.7.0` | A3 | Next | Onboard a new host and run Bootstrap, Site, approved tuning and verification in one operation. |
-| `v1.8.0` | A4 | Partial foundation in v1.6.0 | Measure tuning results by workload and roll out changes in small batches. |
-| `v1.9.0` | A5 | Planned | Integrate monitoring optionally while keeping standalone file discovery available. |
+| `v1.7.0` | A3 | Development qualification | Onboard a new host and run Bootstrap, Site, approved tuning and verification in one operation. |
+| `v1.8.0` | A4 | Development qualification | Measure tuning results by workload and roll out changes in small batches. |
+| `v1.9.0` | A5 | Development qualification | Integrate monitoring optionally while keeping standalone file discovery available. |
 | `v2.0.0` | A6 | Planned | Introduce the Enhanced Controller with local jobs, locks, history and audit records. |
 | `v2.1.0` | A7 | Planned | Add the optional Telegram interface for approved controller operations. |
 
@@ -21,7 +21,7 @@ Classic remains available throughout the 2.x series. Enhanced works without Tele
 
 A0–A2 are delivered together in the v1.6.0 source. The operator verified managed YAML migration, automatic selection and local target resolution, and the feature promotion passed CI. Publication is a separate step on main. See the [operator guide and acceptance criteria](infrastructure-foundation.md). The earlier target versions remain historical milestones; v1.4.0 and v1.5.0 are not separate releases.
 
-A3 is the next implementation milestone. The existing Auto Bootstrap remains supported; A3 adds provider-aware onboarding, safe first-login password changes and coordinated deployment. Adaptive Optimize report/apply/rollback is already available in v1.6.0; A4 retains measured workload validation and controlled rollout. No full-fleet post-migration deployment, independent live SSH/restore qualification or performance improvement is implied by the local inventory verification.
+See the [combined A3–A5 operations guide](coordinated-operations.md). The existing Auto Bootstrap remains supported; A3 adds provider-aware onboarding, safe first-login password changes and coordinated deployment. Adaptive Optimize report/apply/rollback is already available in v1.6.0; A4 retains measured workload validation and controlled rollout. No full-fleet post-migration deployment, independent live SSH/restore qualification or performance improvement is implied by the local inventory verification.
 
 ## Installation contract
 

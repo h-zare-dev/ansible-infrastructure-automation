@@ -1,0 +1,16 @@
+{% set rows = [] %}
+{% if monitoring_panel_address %}
+{% set _ = rows.append(dict(instance=monitoring_panel_instance, server_id='local-panel', address=monitoring_panel_address,
+    port=monitoring_node_exporter_port, provider='local', country='unknown', role='panel', pool='default', environment='unknown')) %}
+{% endif %}
+{% set catalog = controller_monitoring_only_hosts | default({}) %}
+{% for name in (groups['all'] + (catalog | list)) | sort %}
+{% set h = catalog[name] if name in catalog else hostvars[name] %}
+{% set role = 'monitoring' if name in catalog else 'pasarguard_node' if name in groups.get('pasarguard_nodes', []) else 'port_forward' if name in groups.get('port_forward_nodes', []) else 'linux' %}
+{% set _ = rows.append(dict(instance=name | lower, address=h.ansible_host | default(name),
+    port=h.monitoring_exporter_port | default(monitoring_node_exporter_port), server_id=h.server_id | default(''),
+    provider=h.server_provider | default('unknown', true), country=h.server_country | default('unknown', true) | lower,
+    role=h.deployment_profile | default(role, true), pool=h.server_pool | default('default', true),
+    environment=h.server_environment | default('unknown', true))) %}
+{% endfor %}
+{{ rows | to_json }}

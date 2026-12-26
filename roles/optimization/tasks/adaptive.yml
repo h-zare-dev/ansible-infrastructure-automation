@@ -12,6 +12,7 @@
 
 - name: Plan or reconcile adaptive host network memory
   optimization_adaptive:
+    transaction: "{{ optimization_transaction | default('') }}"
     mode: "{{ optimization_mode }}"
     profile: "{{ optimization_workload_profile }}"
     legacy_profile: "{{ optimization_profile }}"
@@ -39,6 +40,14 @@
     sysctl_file: "{{ optimization_sysctl_file }}"
   register: optimization_adaptive_result
 
+- name: Identify a changed transaction for the coordinated rollout
+  ansible.builtin.debug:
+    msg: "ADAPTIVE_CHANGED_{{ optimization_transaction }}"
+  when:
+    - optimization_transaction is defined
+    - optimization_adaptive_result.changed
+    - not ansible_check_mode
+
 - name: Show adaptive optimization summary
   ansible.builtin.debug:
     var: optimization_adaptive_result.summary
@@ -49,3 +58,8 @@
   when:
     - not ansible_check_mode
     - optimization_adaptive_result.changed
+
+- name: Acknowledge a completed adaptive transaction
+  ansible.builtin.debug:
+    msg: "ADAPTIVE_RESULT_{{ optimization_transaction }}"
+  when: optimization_transaction is defined
