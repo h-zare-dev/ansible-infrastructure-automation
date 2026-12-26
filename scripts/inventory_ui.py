@@ -55,10 +55,11 @@ def controller_info():
 PAGES = {
     'Servers': [
         ('1', 'Add server', 'Create an inventory entry', 'green', '3'),
-        ('2', 'Edit server / IP', 'Change address, metadata or groups', 'yellow', '4'),
-        ('3', 'Rename server', 'Keep its logical identity', 'yellow', '5'),
-        ('4', 'Remove server', 'Remove inventory membership only', 'red', '6'),
+        ('2', 'Bulk import servers (CSV)', 'Add servers from non-secret CSV metadata', 'green', '12'),
+        ('3', 'Edit server / IP', 'Change address, metadata or groups', 'yellow', '4'),
+        ('4', 'Rename server', 'Keep its logical identity', 'yellow', '5'),
         ('5', 'Replace server', 'New identity for a replacement machine', 'red', '15'),
+        ('6', 'Remove server', 'Remove inventory membership only', 'red', '6'),
     ],
     'Groups & profiles': [
         ('1', 'Browse groups', 'Direct members, child groups and metadata groups', 'cyan', 'groups'),
@@ -83,18 +84,18 @@ PAGES = {
         ('1', 'Verify Single Server', 'Verify identity against the provider console', 'green', '7'),
         ('2', 'Import Verified Host Keys', 'Verify multiple servers from a trusted file', 'green', 'bulk_pin'),
     ],
-    'Import & migration': [
-        ('1', 'Import classic INI', 'Create a staged YAML inventory', 'green', '2'),
-        ('2', 'Bulk CSV import', 'Add servers from non-secret CSV metadata', 'green', '12'),
-        ('3', 'Validate managed YAML', 'Verify local inventory and effective SSH trust', 'cyan', 'validate'),
-        ('4', 'Activate managed YAML', 'Automatic SSH trust; manual verification optional', 'magenta', '9'),
-        ('5', 'Switch to Classic', 'Select original INI; no files are deleted', 'yellow', '10'),
+    'Inventory Tools': [
+        ('1', 'Validate Inventory', 'Verify local managed YAML and effective SSH trust', 'cyan', 'validate'),
+        ('2', 'Migration & Compatibility', 'Migrate to managed YAML or switch back to Classic', 'blue', 'Migration & Compatibility'),
     ],
+    # Only the action appropriate to the current on-disk state is shown.
+    'Migration & Compatibility': [],
 }
 PARENTS = {
     'SSH Key Management': 'SSH & credentials',
     'SSH Trust Management': 'SSH & credentials',
     'Manual Verification': 'SSH Trust Management',
+    'Migration & Compatibility': 'Inventory Tools',
 }
 
 HOME = [
@@ -102,8 +103,17 @@ HOME = [
     ('2', 'Manage servers', 'Add, edit, rename, remove or replace', 'green', 'Servers'),
     ('3', 'Groups & profiles', 'Browse and organize server groups', 'magenta', 'Groups & profiles'),
     ('4', 'SSH & credentials', 'Host trust, Vault and login keys', 'yellow', 'SSH & credentials'),
-    ('5', 'Import & migration', 'INI, YAML, CSV and inventory selection', 'blue', 'Import & migration'),
+    ('5', 'Inventory Tools', 'Validate inventory and manage Classic/YAML selection', 'blue', 'Inventory Tools'),
 ]
+
+
+# Migration is a stateful, one-action submenu rather than separate import and
+# activation choices. A staged inventory is always resumed, never overwritten.
+MIGRATION_OPTIONS = {
+    'not_imported': [('1', 'Migrate INI to YAML', 'Import, validate, review and optionally activate', 'green', 'migration')],
+    'staged': [('1', 'Resume YAML migration', 'Review and activate existing YAML; do not re-import', 'green', 'migration')],
+    'active': [('1', 'Switch to Classic', 'Select original INI; managed changes are not synced', 'yellow', '10')],
+}
 
 
 class Terminal:

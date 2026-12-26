@@ -217,7 +217,7 @@ class InventoryTests(unittest.TestCase):
         data['hosts']['node-01'] = im.bind_verified_pin(data['hosts']['node-01'], 'node-01', {}, key)
         self.manager.commit(data, im.digest(self.manager.managed.read_bytes()))
         with mock.patch('builtins.input', return_value='y'), redirect_stdout(io.StringIO()):
-            self.manager.run_action('9', ui.Terminal())
+            self.manager.run_action('migration', ui.Terminal())
         self.assertEqual(self.manager.active_path(), self.manager.managed)
         data = self.manager.load()
         self.assertEqual(ui.trust_label(data['hosts']['node-01']), 'VERIFIED')
@@ -332,7 +332,7 @@ class InventoryTests(unittest.TestCase):
             with self.assertRaisesRegex(old.BackupError, 'Monitoring-only'):
                 self.manager.run_action('13', ui.Terminal())
         with mock.patch('builtins.input', return_value='y'), redirect_stdout(io.StringIO()):
-            self.manager.run_action('9', ui.Terminal())
+            self.manager.run_action('migration', ui.Terminal())
         self.assertEqual(self.manager.active_path(), self.manager.managed)
         # Actual Ansible host selection, including --limit, excludes the record.
         env = {**os.environ, 'ANSIBLE_CONFIG': str(ROOT / 'ansible.cfg')}
@@ -771,12 +771,12 @@ class InventoryTests(unittest.TestCase):
     def test_menu_numbered_hosts_and_cancelled_change(self):
         before = self.manager.managed.read_bytes()
         # Manage servers -> Rename -> choose first host -> decline commit -> back.
-        with mock.patch('builtins.input', side_effect=['2', '3', '1', 'new-node', 'n', '0', '0']), \
+        with mock.patch('builtins.input', side_effect=['2', '4', '1', 'new-node', 'n', '0', '0']), \
              mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(io.StringIO()):
             self.manager.menu()
         self.assertEqual(self.manager.managed.read_bytes(), before)
         # Now explicitly commit the rename; ID and address are preserved.
-        with mock.patch('builtins.input', side_effect=['2', '3', '1', 'new-node', 'y', '0', '0']), \
+        with mock.patch('builtins.input', side_effect=['2', '4', '1', 'new-node', 'y', '0', '0']), \
              mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(io.StringIO()):
             self.manager.menu()
         result = self.manager.load()
@@ -890,7 +890,7 @@ class InventoryTests(unittest.TestCase):
 
     def test_menu_activation_defaults_to_no_and_back_works(self):
         out = io.StringIO()
-        with mock.patch('builtins.input', side_effect=['5', '4', 'n', '', '0', '0']), \
+        with mock.patch('builtins.input', side_effect=['5', '2', '1', '', '0', '0', '0']), \
              mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
             self.manager.menu()
         self.assertIn('Selection unchanged', out.getvalue())
@@ -898,7 +898,7 @@ class InventoryTests(unittest.TestCase):
 
     def test_menu_activation_and_classic_point_to_readme(self):
         out = io.StringIO()
-        with mock.patch('builtins.input', side_effect=['5', '4', 'y', '5', 'y', '0', '0']), \
+        with mock.patch('builtins.input', side_effect=['5', '2', '1', 'y', '1', 'y', '0', '0', '0']), \
              mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
             self.manager.menu()
         value = out.getvalue()
@@ -907,6 +907,95 @@ class InventoryTests(unittest.TestCase):
         self.assertGreaterEqual(value.count('README.md'), 2)
         self.assertIn('ANSIBLE_INVENTORY', value)
         self.assertNotIn('Help & commands', value)
+        self.assertFalse(self.manager.active.exists())
+
+    def test_migration_wizard_fresh_cancel_stage_resume_without_pins(self):
+        # New private synthetic inventory with no staged YAML or manager state.
+        directory = self.root / 'fresh'
+        directory.mkdir()
+        original = self.manager.legacy.read_bytes()
+        (directory / 'hosts.ini').write_bytes(original)
+        fresh = im.Manager(directory)
+        terminal = ui.Terminal()
+        self.assertEqual(fresh.migration_state(), 'not_imported')
+        with mock.patch('builtins.input', return_value=''), redirect_stdout(io.StringIO()):
+            fresh.run_action('migration', terminal)
+        self.assertFalse(fresh.managed.exists())
+        self.assertFalse(fresh.active.exists())
+        # Import is a separate confirmation; declining activation leaves a
+        # validated staged candidate, never selects it implicitly.
+        out = io.StringIO()
+        with mock.patch('builtins.input', side_effect=['y', '']), redirect_stdout(out):
+            fresh.run_action('migration', terminal)
+        self.assertEqual(fresh.migration_state(), 'staged')
+        staged = fresh.managed.read_bytes()
+        before = fresh.load()
+        self.assertTrue(all(ui.trust_label(v) == 'PENDING' for v in before['hosts'].values()))
+        self.assertIn('Review managed YAML', out.getvalue())
+        self.assertIn('Manual SSH host key verification is optional', out.getvalue())
+        self.assertIn('Selection unchanged', out.getvalue())
+        with mock.patch.object(fresh, 'import_ini', side_effect=AssertionError('Must not re-import')), \
+             mock.patch('builtins.input', return_value='y'), redirect_stdout(io.StringIO()):
+            fresh.run_action('migration', terminal)
+        self.assertEqual(fresh.migration_state(), 'active')
+        self.assertEqual(fresh.active_path(), fresh.managed)
+        self.assertNotEqual(fresh.managed.read_bytes(), staged)
+        after = fresh.load()
+        self.assertEqual({n: v['server_id'] for n, v in before['hosts'].items()},
+                         {n: v['server_id'] for n, v in after['hosts'].items()})
+        self.assertTrue(all(ui.trust_label(v) == 'AUTOMATIC' for v in after['hosts'].values()))
+        self.assertTrue(all((fresh.auto_known / v['server_id']).read_bytes() == b''
+                            for v in after['hosts'].values()))
+        self.assertEqual(fresh.legacy.read_bytes(), original)
+        # A stale menu must not re-import or start a second migration.
+        with self.assertRaisesRegex(old.BackupError, 'already selected'):
+            fresh.run_action('migration', terminal)
+
+    def test_migration_still_rejects_conflicting_effective_ssh_settings(self):
+        # Optional pinning does not permit overriding managed trust or silently
+        # marking an invalid candidate active.
+        (self.directory / 'host_vars').mkdir()
+        (self.directory / 'host_vars/node-01.yml').write_text(
+            'ansible_ssh_common_args: "-o StrictHostKeyChecking=no"\n')
+        before = self.manager.managed.read_bytes()
+        pins = self.manager.known.read_bytes()
+        with mock.patch('builtins.input', return_value='y'), redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(old.BackupError, 'override.*trust policy'):
+                self.manager.run_action('migration', ui.Terminal())
+        self.assertFalse(self.manager.active.exists())
+        self.assertEqual(self.manager.managed.read_bytes(), before)
+        self.assertEqual(self.manager.known.read_bytes(), pins)
+
+    def test_migration_menu_state_and_compatibility_navigation(self):
+        out = io.StringIO()
+        with mock.patch('builtins.input', side_effect=['5', '1', '2', '1', 'y', '0', '0', '0']), \
+             mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
+            self.manager.menu()
+        value = out.getvalue()
+        for label in ('Inventory Tools', 'Validate Inventory', 'Validated managed YAML inventory',
+                      'Migration & Compatibility', 'Resume YAML migration', 'Switch to Classic'):
+            self.assertIn(label, value)
+        self.assertNotIn('Migrate INI to YAML', value)
+        self.assertNotIn('Import & migration', value)
+        self.assertNotIn('Bulk import servers (CSV)', value)
+        self.assertEqual(self.manager.active_path(), self.manager.managed)
+        self.assertEqual([item[1] for item in ui.MIGRATION_OPTIONS['active']], ['Switch to Classic'])
+        self.assertEqual([item[1] for item in ui.MIGRATION_OPTIONS['staged']], ['Resume YAML migration'])
+        self.assertEqual([item[1] for item in ui.MIGRATION_OPTIONS['not_imported']], ['Migrate INI to YAML'])
+
+    def test_csv_import_from_manage_servers(self):
+        source = self.root / 'servers.csv'
+        source.write_text('name,ip,port,provider,country,groups\n'
+                          'node-demo,192.0.2.40,22,hetzner,DE,common\n')
+        out = io.StringIO()
+        with mock.patch('builtins.input', side_effect=['2', '2', str(source), 'y', '0', '0']), \
+             mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
+            self.manager.menu()
+        self.assertIn('Bulk import servers (CSV)', out.getvalue())
+        self.assertIn('Inventory change saved and validated.', out.getvalue())
+        self.assertEqual(self.manager.load()['hosts']['node-demo']['ansible_host'], '192.0.2.40')
+        self.assertEqual(im.memberships(self.manager.load(), 'node-demo'),
+                         ['common', 'meta_country_de', 'meta_provider_hetzner'])
         self.assertFalse(self.manager.active.exists())
 
     def test_menu_status_detects_legacy_drift_without_mutation(self):

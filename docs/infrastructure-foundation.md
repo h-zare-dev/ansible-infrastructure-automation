@@ -98,10 +98,10 @@ required; narrow terminals use a stacked layout, and redirected streams or
 | Main menu | What you can do |
 | --- | --- |
 | 1 — List / search servers | View separate Address and Port columns, provider/country, kind, deployment/performance/maintenance, functional groups (including parents), hardware, environment, location, pool and trust status. On narrow screens the metadata appears below each row, never hidden. Select a number or name for full details; type `/` to filter. |
-| 2 — Manage servers | Add, edit IP/metadata, rename, remove or replace. Existing servers can be selected by number or name. Select monitoring in the normal Add/Edit group list for independent monitoring targets. |
+| 2 — Manage servers | Add, bulk CSV import, edit IP/metadata, rename, replace or remove. Existing servers can be selected by number or name. Select monitoring in the normal Add/Edit group list for independent monitoring targets. |
 | 3 — Groups & profiles | Browse direct members and child groups, create provider/deployment/performance/maintenance/environment profiles, edit deployment suggestions, change membership in bulk. |
 | 4 — SSH & credentials | SSH Key Management lists registered key types and assignment counts, with Import/Rename/Replace/Remove. SSH Trust Management displays the automatic policy and provides optional Manual Verification (single or bulk). Authentication selection lives in Add/Edit Server. |
-| 5 — Import & migration | Import INI/CSV, validate YAML, explicitly activate it or select Classic. |
+| 5 — Inventory Tools | Validate Inventory independently, or open Migration & Compatibility. The wizard imports only if necessary, validates and previews YAML, then asks whether to activate. An active selection shows Switch to Classic instead. Manual SSH pins remain optional. |
 | 0 — Back / Exit | Return to the parent menu, or exit at the main menu. |
 
 Changes are previewed and explicitly confirmed with `[y/N]` (Enter or n cancels, y confirms); IDs are immutable except Replace.
