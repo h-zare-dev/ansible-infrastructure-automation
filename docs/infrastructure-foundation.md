@@ -1,6 +1,6 @@
-# Infrastructure Foundation (target v1.6.0)
+# Infrastructure Foundation (v1.6.0)
 
-This delivery groups A0 (1.4), A1 (1.5) and A2 (1.6) into one release candidate. Ansible Classic remains usable with the existing INI and playbooks. Inventory selection, trust migration and new security behavior are opt-in. No production host is contacted by the inventory manager, installer, backup or restore. Automatic username discovery, forced password changes, unified deployment and Telegram control are later milestones.
+This delivery groups A0 (1.4), A1 (1.5) and A2 (1.6) into the v1.6.0 release. See GitHub Releases for publication status. Ansible Classic remains usable with the existing INI and playbooks. Inventory selection, trust migration and new security behavior are opt-in. No production host is contacted by the inventory manager, installer, backup or restore. Automatic username discovery, forced password changes, unified deployment and Telegram control are later milestones.
 
 ## A0 · Linux audit
 
@@ -93,7 +93,7 @@ sources. Do not roll back to legacy SSH trust after a mismatch.
 The interactive manager uses the same terminal conventions as Port Forward Manager:
 a controller dashboard, colored navigation, a fresh screen per page and an explicit
 Back / Exit option. It reports the project **source** version from CHANGELOG
-(v1.6.0 for this candidate), separately from the installed Ansible core version,
+(v1.6.0), separately from the installed Ansible core version,
 controller hostname, OS, kernel, CPU/RAM, uptime, selected inventory directory,
 local host/group counts and recorded SSH pins. These are local facts, not live
 remote health or verification of effective SSH trust. No extra UI package is
