@@ -2,13 +2,18 @@
 
 ## Objective
 
-Add new servers to their **normal functional groups** in the private
-`inventory/hosts.ini` exactly once. Do not create or move hosts between a
-temporary bootstrap group and their final group.
+Add new servers to their **normal functional groups** exactly once, using
+[Inventory Manager](../README.md#inventory-manager) for managed YAML or the
+private `inventory/hosts.ini` in Classic mode. Do not create or move hosts
+between a temporary bootstrap group and their final group. With persistent
+Automatic Inventory Selection enabled, normal Ansible commands use the selected
+inventory; otherwise select the intended inventory explicitly. Preview the
+target list before running the playbook.
 
 The existing fleet completed its one-time Marker migration; that migration
-Playbook has been retired. For each new batch, add fresh hosts to `hosts.ini`
-and run Auto Bootstrap. Existing marked hosts are skipped.
+Playbook has been retired. For each new batch, register fresh hosts in the
+selected inventory and run Auto Bootstrap. Existing marked hosts are skipped.
+Monitoring-only catalog entries are not SSH execution targets in managed YAML.
 
 The persistent state file is `/var/lib/ansible-bootstrap-complete`, with the
 exact content `completed` plus newline, owned by root and mode 0644.
@@ -61,7 +66,7 @@ complete. Verify the host fingerprint independently when an IP is recycled.
 `--limit HOST` is optional and only restricts target hosts; it is not
 required for automatic recovery.
 
-For a one/two-server canary, addFor a one/two-server canary, add `--limit HOST1,HOST2` to either command.
+For a one/two-server canary, add `--limit HOST1,HOST2` to either command.
 Do not change the Inventory groups for this purpose.
 
 Manual Bootstrap remains available with
@@ -122,7 +127,7 @@ to the shared Bootstrap playbook. When none exist, the imported Bootstrap
 uses the intentionally empty `all:!all` host intersection instead of a missing
 runtime group. This prevents the noisy `__bootstrap_auto_pending` pattern
 warning without disabling warnings for genuine misspelled inventory hosts.
-Nothing writes to or modifies `hosts.ini`.
+Discovery does not write to or modify the selected inventory.
 Automatic discovery uses the same no-`serial` model as `site.yml`.
 All verified new hosts run in a **single Ansible batch**, with no fixed
 5-, 10-, or other host-count limit. Package upgrades and reboot operations
