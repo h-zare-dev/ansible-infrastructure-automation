@@ -39,8 +39,13 @@ milestones), including adaptive Optimize and Inventory Manager refinements.
 - Numbered multi-select bulk group membership; no manual group-name entry.
   Preserve SSH identities on address changes; confirmed Replace starts a new identity.
 
+- Simplified SSH menus: named login-key management (type and assignment
+  counts, import, transactional rename, explicit local replacement, and
+  protected removal) and automatic trust status with optional advanced
+  manual verification. Authentication remains in Add/Edit Server.
+  Existing SSH trust and login-key references remain intact on upgrade.
 - Bulk import independently verified public SSH host keys from a selected
-  OpenSSH known_hosts file and view per-server pin status. Match exact
+  OpenSSH known_hosts file and view per-server trust status. Match exact
   endpoints (including hashed names and custom ports), report missing,
   conflicting, revoked or unsupported records, preview fingerprints and
   commit eligible pins together only after explicit trust confirmation.

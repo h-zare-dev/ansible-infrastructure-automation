@@ -118,6 +118,10 @@ def monitoring_only(variables):
     return variables.get('server_management') == MONITORING_MODE
 
 
+def verified_host_identity(variables):
+    return bool(variables.get('controller_host_key') and variables.get('controller_trust_mode') == 'pinned')
+
+
 def managed_hosts(data):
     return {name: v for name, v in data['hosts'].items() if not monitoring_only(v)}
 
@@ -686,36 +690,61 @@ class Manager:
             names.append(path.name)
         return names
 
-    def register_named_key(self, terminal):
+    @staticmethod
+    def read_login_key(path):
+        """Validate a private key locally; return only bytes and a safe type label."""
+        blob = private_read(path)
+        try:
+            result = subprocess.run(['ssh-keygen', '-y', '-P', '', '-f', str(path)],
+                                    capture_output=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            raise local.BackupError('Unable to verify private key with ssh-keygen.') from None
+        require(result.returncode == 0 and result.stdout.split(),
+                'Select an existing private SSH key usable without a passphrase.')
+        require(private_read(path) == blob, 'Private key changed while reading; retry.')
+        key_type = result.stdout.split()[0].decode('ascii', errors='replace')
+        if key_type.startswith('ecdsa-'):
+            kind = 'ECDSA'
+        else:
+            kind = {'ssh-ed25519': 'ED25519', 'ssh-rsa': 'RSA', 'ssh-dss': 'DSA'}.get(key_type, 'Other')
+        return blob, kind
+
+    @staticmethod
+    def assigned_key_users(data, label):
+        return sorted(name for name, v in data['hosts'].items()
+                      if v.get('controller_key_name') == label)
+
+    def show_named_keys(self, data, terminal):
         names = self.named_keys()
-        terminal.heading('Registered SSH login keys')
-        terminal.note('Shared controller key (existing SSH configuration) is always available.')
-        for i, name in enumerate(names, 1):
-            terminal.note(f'[{i}] {name}', 'white')
-        if not names:
-            terminal.note('No named keys imported yet.', 'dim')
+        rows = []
+        for i, label in enumerate(names, 1):
+            try:
+                _, kind = self.read_login_key(self.keyring / label)
+            except local.BackupError:
+                kind = 'Needs review'
+            rows.append((i, label, kind, len(self.assigned_key_users(data, label))))
+        terminal.table(('#', 'Key name', 'Type', 'Assigned servers'), rows)
+        terminal.note('Shared controller key remains available through the existing SSH configuration. '
+                      'Counts reflect named-key assignments in the inventory.', 'dim')
+
+    def key_label_input(self, terminal, prompt, names):
         def key_name(value):
             if not value:
                 return None
             name = value.lower()
-            require(KEY_NAME.fullmatch(name) and name not in names, 'Invalid or duplicate key name; use letters, numbers, _ or -.')
+            require(KEY_NAME.fullmatch(name) and name not in names,
+                    'Invalid or duplicate key name; use letters, numbers, _ or -.')
             return name
-        name = field_input(terminal, 'Register key name (blank = back): ', key_name)
+        return field_input(terminal, prompt, key_name)
+
+    def register_named_key(self, terminal):
+        names = self.named_keys()
+        terminal.note('Shared controller key (existing SSH configuration) is always available.')
+        name = self.key_label_input(terminal, 'Import key name (blank = back): ', names)
         if name is None:
             return
-
-        def read_key(value):
-            path = Path(value).expanduser()
-            blob = private_read(path)
-            try:
-                result = subprocess.run(['ssh-keygen', '-y', '-P', '', '-f', str(path)],
-                                        capture_output=True, timeout=5)
-            except (OSError, subprocess.TimeoutExpired):
-                raise local.BackupError('Unable to verify private key with ssh-keygen.') from None
-            require(result.returncode == 0, 'Select an existing private SSH key usable without a passphrase.')
-            return blob
-
-        blob = field_input(terminal, 'Existing private SSH key file path: ', read_key)
+        blob, _ = field_input(terminal, 'Existing private SSH key file path: ',
+                              lambda value: self.read_login_key(Path(value).expanduser()))
         if not confirm(terminal, 'Store private copy under this name?'):
             terminal.note('Key not registered.', 'yellow')
             return
@@ -723,6 +752,135 @@ class Manager:
         require(not dest.exists() and not dest.is_symlink(), 'Named key already exists.')
         local.atomic_bytes(dest, blob, 0o600)
         terminal.note(f'Registered key: {name}. The original file is unchanged.', 'green')
+
+    def check_named_key_dependencies(self, data, label, assigned):
+        """Reject inventory references we cannot safely rewrite or remove.
+
+        Inspect both inventory selections, including effective host/group overrides.
+        Only the three canonical fields of a managed named-key assignment may be
+        rewritten by Rename. Never edit private overrides or Classic inventory.
+        """
+        path_pattern = re.compile(r'\.manager/named_keys/' + re.escape(label) + r'(?![a-zA-Z0-9_-])')
+        expected = NAMED_KEY_PREFIX + label
+
+        def references(obj):
+            if isinstance(obj, dict):
+                return obj.get('controller_key_name') == label or any(references(v) for v in obj.values())
+            if isinstance(obj, list):
+                return any(references(v) for v in obj)
+            return isinstance(obj, str) and bool(path_pattern.search(obj))
+
+        def inspect_hosts(hosts, allowed):
+            for name, v in hosts.items():
+                inspected = dict(v)
+                if name in allowed:
+                    for k, expected_value in (('controller_key_name', label),
+                                              ('controller_login_private_key', expected),
+                                              ('ansible_ssh_private_key_file', expected)):
+                        require(inspected.get(k) == expected_value,
+                                'Named key has an effective override; review private inventory before maintenance.')
+                        inspected.pop(k)
+                require(not references(inspected),
+                        'Named key has references outside managed assignments; review Classic or private overrides first.')
+
+        inspect_hosts(data['hosts'], set(assigned))
+        require(not references(data['all_vars']) and not references(data['ungrouped_vars'])
+                and not references({g: v['vars'] for g, v in data['groups'].items()}),
+                'Named key is referenced by inventory group variables; review them first.')
+        if self.managed.exists():
+            actual = effective_inventory(self.managed, self.vault_file).get('_meta', {}).get('hostvars', {})
+            require(set(assigned) <= set(actual), 'Unable to resolve named-key assignments.')
+            inspect_hosts(actual, set(assigned))
+        classic = parse_inventory(self.legacy)
+        require(not references(classic), 'Named key is referenced by Classic inventory; review it first.')
+        actual = effective_inventory(self.legacy, self.vault_file).get('_meta', {}).get('hostvars', {})
+        inspect_hosts(actual, set())
+
+    def maintain_named_key(self, option, terminal):
+        data = self.browse_snapshot()
+        revision = digest(private_read(self.managed)) if self.managed.exists() else None
+        names = self.named_keys()
+        self.show_named_keys(data, terminal)
+        if not names:
+            return
+
+        def select(value):
+            if value == '0' or not value:
+                return None
+            if value in names:
+                return value
+            require(value.isascii() and value.isdigit() and len(value) < 10
+                    and 1 <= int(value) <= len(names), 'Choose a listed key number or name.')
+            return names[int(value) - 1]
+
+        label = field_input(terminal, 'Select key (number/name, 0 = back): ', select)
+        if label is None:
+            return
+        assigned = self.assigned_key_users(data, label)
+        terminal.note('Assigned servers: ' + (', '.join(assigned) or 'none'), 'white')
+        path = self.keyring / label
+        if option == 'remove_named_key':
+            require(not assigned, 'Key is assigned to servers. Select another login key in Edit server first.')
+        self.check_named_key_dependencies(data, label, assigned)
+
+        def recheck():
+            require((digest(private_read(self.managed)) if self.managed.exists() else None) == revision,
+                    'Inventory revision changed. Reload and retry.')
+            if revision is not None:
+                self.check_source()
+            self.check_named_key_dependencies(data, label, assigned)
+
+        if option == 'rename_named_key':
+            new = self.key_label_input(terminal, 'New key name (blank = back): ', names)
+            if new is None or not confirm(terminal, f'Rename {label} to {new} and update {len(assigned)} assignments?'):
+                terminal.note('Key unchanged.', 'yellow')
+                return
+            recheck()
+            dest = self.keyring / new
+            require(not dest.exists() and not dest.is_symlink(), 'Named key already exists.')
+            # Copy first: old inventory stays valid until the new inventory commits.
+            local.atomic_bytes(dest, private_read(path), 0o600)
+            try:
+                if assigned:
+                    for name in assigned:
+                        v = data['hosts'][name]
+                        v.update(controller_key_name=new, controller_login_private_key=NAMED_KEY_PREFIX + new,
+                                 ansible_ssh_private_key_file=NAMED_KEY_PREFIX + new)
+                    self.commit(data, revision)
+            except BaseException:
+                dest.unlink(missing_ok=True)
+                raise
+            # At this point any failure removing the old copy is safe: both
+            # labels still exist and the committed references use the new one.
+            try:
+                path.unlink()
+            except OSError:
+                terminal.note('New label saved; old copy could not be removed. Review it before removal.', 'yellow')
+                return
+            terminal.note(f'Renamed key to {new}; updated {len(assigned)} assignments.', 'green')
+        elif option == 'replace_named_key':
+            blob, kind = field_input(terminal, 'Replacement private SSH key file path: ',
+                                     lambda value: self.read_login_key(Path(value).expanduser()))
+            if blob == private_read(path):
+                terminal.note('Replacement is identical; key unchanged.', 'yellow')
+                return
+            terminal.note(f'The {kind} replacement affects all {len(assigned)} assigned servers. '
+                          'Authorize its public key on those servers first and keep a secure backup of the old key. '
+                          'This changes only the local copy, not remote authorized_keys.', 'yellow')
+            if confirm(terminal, f'Replace local key {label}?'):
+                recheck()
+                local.atomic_bytes(path, blob, 0o600)
+                terminal.note('Key replaced. Inventory assignments are unchanged.', 'green')
+            else:
+                terminal.note('Key unchanged.', 'yellow')
+        else:
+            require(option == 'remove_named_key', 'Unknown key operation.')
+            if confirm(terminal, f'Remove unused local key {label}?'):
+                recheck()
+                path.unlink()
+                terminal.note('Unused local key removed. External source files are unchanged.', 'green')
+            else:
+                terminal.note('Key unchanged.', 'yellow')
 
     def check_source(self):
         local.require_regular(self.legacy)
@@ -908,7 +1066,7 @@ class Manager:
             for i, label in enumerate(labels, 2):
                 terminal.note(f' [{i}] {label}', 'white')
             if not labels:
-                terminal.note('Register additional keys under SSH & credentials > Named SSH keys.', 'dim')
+                terminal.note('Register additional keys under SSH & credentials > SSH Key Management.', 'dim')
             def key_choice(value):
                 value = value.strip()
                 if value in labels:
@@ -974,23 +1132,30 @@ class Manager:
         require(input('Fingerprint from independent provider console: ').strip() == actual, 'Fingerprint did not match; unchanged.')
         data['hosts'][name] = bind_verified_pin(v, name, resolved, key)
 
+    def trust_summary(self, data, terminal):
+        counts = {label: 0 for label in ('AUTOMATIC', 'VERIFIED', 'PENDING', 'MONITORING')}
+        for v in data['hosts'].values():
+            counts[ui.trust_label(v)] += 1
+        terminal.panel([('Default trust policy (managed YAML)', 'AUTOMATIC'),
+                        ('Automatic', counts['AUTOMATIC']), ('Verified', counts['VERIFIED']),
+                        ('Pending', counts['PENDING']), ('Monitoring', counts['MONITORING'])])
+        terminal.note('Manual verification is optional. Existing verified identities remain unchanged.')
+
     def pin_status(self, data, terminal):
+        self.trust_summary(data, terminal)
         rows = []
-        pinned = 0
         for i, (name, v) in enumerate(sorted(data['hosts'].items()), 1):
             trust = ui.trust_label(v)
-            pinned += trust == 'PINNED'
             rows.append((i, name, v.get('ansible_host', name), v.get('ansible_port', 22),
-                         trust, fingerprint(v['controller_host_key']) if trust == 'PINNED' else '—'))
-        count = len(managed_hosts(data))
-        terminal.heading('Host identity status', f'{pinned}/{count} pinned; {count - pinned} not manually pinned; '
-                         f'{len(rows) - count} monitoring-only')
+                         trust, fingerprint(v['controller_host_key']) if trust == 'VERIFIED' else '—'))
         terminal.table(('#', 'Server', 'Address', 'Port', 'Trust', 'SHA256 fingerprint'),
                        rows, width=terminal.table_width)
-        terminal.note('Manual pins are optional. Automatic trust records the first SSH host key and rejects changes. Monitoring-only servers never use SSH.')
+        terminal.note('Automatic trust records the first observed SSH host key and rejects changes. '
+                      'The first connection is not independently verified. Existing verified identities are '
+                      'never reset here; monitoring servers do not use SSH.', 'white')
 
     def bulk_pin(self, data, revision, terminal):
-        terminal.heading('Bulk import verified host keys')
+        terminal.heading('Import Verified Host Keys')
         terminal.note('Use only a public OpenSSH known_hosts file whose entries you independently verified '
                       'against provider consoles or another trusted provisioning source.', 'yellow')
         terminal.note('Legacy Ansible disables host-key checking. An old known_hosts file or an '
@@ -1022,12 +1187,12 @@ class Manager:
             for i, (name, v) in enumerate(sorted(data['hosts'].items()), 1):
                 if monitoring_only(v):
                     rows.append((i, name, v['ansible_host'], v.get('ansible_port', 22),
-                                 'MONITORING ONLY', '—', 'No SSH pin required'))
+                                 'MONITORING', '—', 'No SSH verification required'))
                     continue
                 address, port, target = targets[name]
                 status, detail, fp = 'MISSING', 'No exact verified record', '—'
                 prior_key = v.get('controller_host_key')
-                prior_pinned = ui.trust_label(v) == 'PINNED'
+                prior_pinned = verified_host_identity(v)
                 try:
                     require(counts[(normalized_address(address), port)] == 1,
                             'Multiple servers resolve to the same endpoint.')
@@ -1039,7 +1204,7 @@ class Manager:
                         require(not keys or prior_key in keys,
                                 'Verified source differs from existing pin; never replace automatically.')
                         require(prior_key not in revoked, 'Existing pinned key is marked revoked in the source.')
-                        status, detail, fp = 'PINNED', 'Existing pin unchanged', fingerprint(prior_key)
+                        status, detail, fp = 'VERIFIED', 'Existing verification unchanged', fingerprint(prior_key)
                     elif prior_key:
                         raise local.BackupError('Existing unverified host-key record requires manual review.')
                     elif keys:
@@ -1053,11 +1218,11 @@ class Manager:
                         pinned_conflict = True
                 rows.append((i, name, address, port, status, fp, detail))
         terminal.heading('Review bulk host-key import',
-                         f'{len(pending)} ready / {sum(r[4] == "PINNED" for r in rows)} already pinned / '
+                         f'{len(pending)} ready / {sum(r[4] == "VERIFIED" for r in rows)} already verified / '
                          f'{sum(r[4] in ("MISSING", "REVIEW") for r in rows)} missing or need review')
         terminal.table(('#', 'Server', 'Address', 'Port', 'Status', 'SHA256 fingerprint', 'Reason'),
                        rows, width=terminal.table_width)
-        require(not pinned_conflict, 'Existing pin conflict: no changes saved. Independently review the affected server first.')
+        require(not pinned_conflict, 'Existing verified identity conflict: no changes saved. Independently review the affected server first.')
         if not pending:
             terminal.note('No new verified host keys to import.', 'yellow')
             return
@@ -1071,8 +1236,8 @@ class Manager:
             require_managed_trust(data)
         self.check_source()
         self.commit(data, revision)
-        pinned = sum(ui.trust_label(v) == 'PINNED' for v in data['hosts'].values())
-        terminal.note(f'Imported {len(pending)} verified pins; {pinned}/{len(managed_hosts(data))} pinned. '
+        pinned = sum(verified_host_identity(v) for v in data['hosts'].values())
+        terminal.note(f'Imported {len(pending)} verified host keys; {pinned}/{len(managed_hosts(data))} verified. '
                       'Inventory selection unchanged.', 'green')
 
     def set_monitoring_only(self, data, name, resolved=None):
@@ -1230,9 +1395,19 @@ class Manager:
                         continue
                 else:
                     terminal.page(page, version)
+                    if page in ('SSH Key Management', 'SSH Trust Management'):
+                        with inventory_lock(self.directory, shared=True):
+                            data = self.browse_snapshot()
+                            if page == 'SSH Key Management':
+                                self.show_named_keys(data, terminal)
+                            else:
+                                self.trust_summary(data, terminal)
                     action = terminal.choice(ui.PAGES[page])
                     if action is None:
-                        page = None
+                        page = ui.PARENTS.get(page)
+                        continue
+                    if action in ui.PAGES:
+                        page = action
                         continue
                 if not action:
                     continue
@@ -1283,11 +1458,11 @@ class Manager:
                 rows.append(('YAML state', 'Not imported'))
             else:
                 return rows + [('Inventory status', 'No classic or managed inventory found')]
-            pinned = sum(ui.trust_label(v) == 'PINNED' for v in data['hosts'].values())
+            pinned = sum(verified_host_identity(v) for v in data['hosts'].values())
             rows += [('Servers', len(data['hosts'])),
                      ('Groups', f"{sum(not g.startswith(AUTO_PREFIX) for g in data['groups'])} functional / "
                                 f"{sum(g.startswith(AUTO_PREFIX) for g in data['groups'])} metadata"),
-                      ('SSH trust', f"{pinned} pinned / {sum(v.get('controller_trust_mode') == 'automatic' for v in managed_hosts(data).values())} automatic"),
+                      ('SSH trust', f"{pinned} verified / {sum(v.get('controller_trust_mode') == 'automatic' for v in managed_hosts(data).values())} automatic"),
                      ('Monitoring-only', len(monitoring_catalog(data)))]
         except (local.BackupError, OSError, ValueError, TypeError, KeyError):
             rows.append(('Inventory status', 'Needs review; open Import & migration'))
@@ -1350,6 +1525,12 @@ class Manager:
         if option == 'named_keys':
             self.register_named_key(terminal)
             return
+        if option in ('rename_named_key', 'replace_named_key', 'remove_named_key'):
+            self.maintain_named_key(option, terminal)
+            return
+        if option == 'pin_status':
+            self.pin_status(self.browse_snapshot(), terminal)
+            return
         if option == '11':
             ui.show_profiles(terminal, self.profiles())
             terminal.note(f'Custom profile file: {self.custom}')
@@ -1388,9 +1569,6 @@ class Manager:
         new_key = None
         credential_plan = None
         revision = digest(private_read(self.managed))
-        if option == 'pin_status':
-            self.pin_status(data, terminal)
-            return
         if option == 'bulk_pin':
             self.bulk_pin(data, revision, terminal)
             return

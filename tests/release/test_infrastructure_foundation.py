@@ -177,7 +177,7 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(original, self.manager.managed.read_bytes())
         self.assertEqual(known, self.manager.known.read_bytes())
         output = self.bulk_import(verified)
-        self.assertIn('3/4 pinned', output)
+        self.assertIn('3/4 verified', output)
         self.assertIn(im.fingerprint(keys[0]), output)
         self.assertNotIn(keys[0].split()[1], output)
         self.assertEqual(before_source, verified.read_bytes())
@@ -201,11 +201,11 @@ class InventoryTests(unittest.TestCase):
         out = io.StringIO()
         with redirect_stdout(out):
             self.manager.run_action('pin_status', ui.Terminal())
-        self.assertIn('3/4 pinned', out.getvalue())
+        self.assertIn('Verified: 3', out.getvalue())
         self.assertNotIn(keys[0].split()[1], out.getvalue())
         # A second independently verified source completes the fleet without replacing prior pins.
         verified.write_text(f'203.0.113.10 {keys[3]}\n')
-        self.assertIn('4/4 pinned', self.bulk_import(verified))
+        self.assertIn('4/4 verified', self.bulk_import(verified))
         self.assertFalse(self.manager.active.exists())
         with mock.patch('builtins.input', return_value='y'), redirect_stdout(io.StringIO()):
             self.manager.run_action('9', ui.Terminal())
@@ -220,7 +220,7 @@ class InventoryTests(unittest.TestCase):
             self.manager.run_action('9', ui.Terminal())
         self.assertEqual(self.manager.active_path(), self.manager.managed)
         data = self.manager.load()
-        self.assertEqual(ui.trust_label(data['hosts']['node-01']), 'PINNED')
+        self.assertEqual(ui.trust_label(data['hosts']['node-01']), 'VERIFIED')
         v = data['hosts']['node-02']
         self.assertEqual(ui.trust_label(v), 'AUTOMATIC')
         sid = v['server_id']
@@ -301,7 +301,7 @@ class InventoryTests(unittest.TestCase):
         source = self.root / 'verified-keys'
         source.write_text(''.join(f"{data['hosts'][name]['ansible_host']} {key}\n"
                                   for name, key in zip(sorted(data['hosts'])[:3], keys)))
-        self.assertIn('3/4 pinned', self.bulk_import(source))
+        self.assertIn('3/4 verified', self.bulk_import(source))
         with mock.patch('builtins.input', return_value='n'), redirect_stdout(io.StringIO()):
             self.manager.run_action('9', ui.Terminal())
         self.assertFalse(self.manager.active.exists())
@@ -314,7 +314,7 @@ class InventoryTests(unittest.TestCase):
             self.manager.run_action('4', ui.Terminal())
         data = self.manager.load()
         self.assertEqual(data['hosts']['node-04']['server_id'], sid)
-        self.assertEqual(ui.trust_label(data['hosts']['node-04']), 'MONITORING ONLY')
+        self.assertEqual(ui.trust_label(data['hosts']['node-04']), 'MONITORING')
         self.assertEqual(im.memberships(data, 'node-04'), ['monitoring'])
         self.assertEqual(self.manager.legacy.read_bytes(), legacy)
         self.assertNotIn('203.0.113.10', self.manager.known.read_text())
@@ -398,7 +398,7 @@ class InventoryTests(unittest.TestCase):
         source = self.root / 'verified-keys'
         source.write_text('2001:db8::44 ' + self.public_fixture('external-key') + '\n')
         output = self.bulk_import(source)
-        self.assertIn('MONITORING ONLY', output)
+        self.assertIn('MONITORING', output)
         self.assertIn('No new verified host keys', output)
         self.assertNotIn('controller_host_key', self.manager.load()['hosts']['external'])
         # The catalog cannot override trust or executable group membership.
@@ -437,7 +437,7 @@ class InventoryTests(unittest.TestCase):
         self.assertIn('Conflicting keys of the same type', ' '.join(output.split()))
         self.assertIn('Revoked key matches', ' '.join(output.split()))
         self.assertIn('Wildcard/negated host pattern', ' '.join(output.split()))
-        self.assertIn('1/4 pinned', output)
+        self.assertIn('1/4 verified', output)
         hosts = self.manager.load()['hosts']
         self.assertEqual(hosts['node-04']['controller_host_key'], key_c)
         for name in ('node-01', 'node-02', 'node-03'):
@@ -473,7 +473,7 @@ class InventoryTests(unittest.TestCase):
         before = self.manager.managed.read_bytes()
         known = self.manager.known.read_bytes()
         source.write_text(f'192.0.2.10 {key_b}\n192.0.2.11 {key_c}\n')
-        with self.assertRaisesRegex(old.BackupError, 'Existing pin conflict'):
+        with self.assertRaisesRegex(old.BackupError, 'Existing verified identity conflict'):
             self.bulk_import(source)
         self.assertEqual(before, self.manager.managed.read_bytes())
         self.assertEqual(known, self.manager.known.read_bytes())
@@ -595,6 +595,105 @@ class InventoryTests(unittest.TestCase):
         saved.unlink()
         with self.assertRaisesRegex(old.BackupError, 'named SSH key is missing'):
             self.manager.load()
+
+    def test_named_key_management_rename_replace_remove_safely(self):
+        self.vault_fixture()
+        key = self.root / 'fixture-key-original'
+        replacement = self.root / 'fixture-key-replacement'
+        for path in (key, replacement):
+            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(path)], check=True)
+        with mock.patch('builtins.input', side_effect=['amazon', str(key), 'y']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('named_keys', ui.Terminal())
+        self.change_auth(['node-01', '2', 'amazon', '3', 'y'])
+        self.change_auth(['node-02', '2', 'amazon', '3', 'y'])
+        with mock.patch('builtins.input', return_value='y'), redirect_stdout(io.StringIO()):
+            self.manager.run_action('9', ui.Terminal())
+        before = self.manager.load()
+        known = self.manager.known.read_bytes()
+        vault = self.manager.credentials.read_bytes()
+        raw = self.manager.managed.read_bytes()
+        with mock.patch('builtins.input', side_effect=['1']), redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(old.BackupError, 'assigned to servers'):
+                self.manager.run_action('remove_named_key', ui.Terminal())
+        with mock.patch('builtins.input', side_effect=['1', 'aws', 'n']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('rename_named_key', ui.Terminal())
+        self.assertEqual(self.manager.named_keys(), ['amazon'])
+        self.assertEqual(self.manager.managed.read_bytes(), raw)
+        with mock.patch('builtins.input', side_effect=['1', 'aws', 'y']), \
+             mock.patch.object(self.manager, 'commit', side_effect=old.BackupError('Injected failure')), redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(old.BackupError, 'Injected failure'):
+                self.manager.run_action('rename_named_key', ui.Terminal())
+        self.assertEqual(self.manager.named_keys(), ['amazon'])
+        self.assertEqual(self.manager.managed.read_bytes(), raw)
+        with mock.patch('builtins.input', side_effect=['1', 'aws', 'y']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('rename_named_key', ui.Terminal())
+        self.assertEqual(self.manager.named_keys(), ['aws'])
+        self.assertEqual((self.manager.keyring / 'aws').read_bytes(), key.read_bytes())
+        for name in ('node-01', 'node-02'):
+            v = self.manager.load()['hosts'][name]
+            self.assertEqual(v['controller_key_name'], 'aws')
+            self.assertEqual(v['controller_login_private_key'], im.NAMED_KEY_PREFIX + 'aws')
+            self.assertEqual(v['ansible_ssh_private_key_file'], im.NAMED_KEY_PREFIX + 'aws')
+            self.assertEqual(v['server_id'], before['hosts'][name]['server_id'])
+        self.assertEqual(self.manager.active_path(), self.manager.managed)
+        raw = self.manager.managed.read_bytes()
+        with mock.patch('builtins.input', side_effect=['1', str(replacement), 'n']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('replace_named_key', ui.Terminal())
+        self.assertEqual((self.manager.keyring / 'aws').read_bytes(), key.read_bytes())
+        with mock.patch('builtins.input', side_effect=['1', str(replacement), 'y']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('replace_named_key', ui.Terminal())
+        self.assertEqual((self.manager.keyring / 'aws').read_bytes(), replacement.read_bytes())
+        self.assertEqual(self.manager.managed.read_bytes(), raw)
+        self.assertEqual(self.manager.known.read_bytes(), known)
+        self.assertEqual(self.manager.credentials.read_bytes(), vault)
+        self.assertTrue(key.exists())
+        self.assertTrue(replacement.exists())
+        self.change_auth(['node-01', '1', '', 'y'], [''])
+        self.change_auth(['node-02', '1', '', 'y'], [''])
+        with mock.patch('builtins.input', side_effect=['1', 'n']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('remove_named_key', ui.Terminal())
+        self.assertEqual(self.manager.named_keys(), ['aws'])
+        with mock.patch('builtins.input', side_effect=['1', 'y']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('remove_named_key', ui.Terminal())
+        self.assertEqual(self.manager.named_keys(), [])
+        self.assertEqual(self.manager.active_path(), self.manager.managed)
+
+    def test_named_key_maintenance_blocks_unmanaged_references(self):
+        key = self.root / 'fixture-key'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True)
+        with mock.patch('builtins.input', side_effect=['amazon', str(key), 'y']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('named_keys', ui.Terminal())
+        (self.directory / 'host_vars').mkdir()
+        (self.directory / 'host_vars/node-01.yml').write_text(
+            'ansible_ssh_private_key_file: "' + im.NAMED_KEY_PREFIX + 'amazon"\n')
+        for action in ('rename_named_key', 'remove_named_key', 'replace_named_key'):
+            with mock.patch('builtins.input', side_effect=['1']), redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(old.BackupError, 'outside managed assignments'):
+                    self.manager.run_action(action, ui.Terminal())
+        self.assertEqual(self.manager.named_keys(), ['amazon'])
+
+    def test_nested_ssh_menus_are_read_only_and_back_returns_to_parent(self):
+        key = self.root / 'fixture-key'
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True)
+        with mock.patch('builtins.input', side_effect=['amazon', str(key), 'y']), redirect_stdout(io.StringIO()):
+            self.manager.run_action('named_keys', ui.Terminal())
+        before = self.manager.managed.read_bytes()
+        trust = self.manager.known.read_bytes()
+        out = io.StringIO()
+        with mock.patch('builtins.input', side_effect=['4', '1', '0', '2', '1', '2', '0', '0', '0', '0']), \
+             mock.patch.object(ui.Terminal, 'interactive', new=False), redirect_stdout(out):
+            self.manager.menu()
+        value = out.getvalue()
+        for label in ('SSH Key Management', 'SSH Trust Management', 'Manual Verification',
+                      'Import SSH Key', 'Rename SSH Key', 'Replace SSH Key', 'Remove SSH Key',
+                      'amazon', 'ED25519', 'Assigned servers', 'Verify Single Server',
+                      'Import Verified Host Keys', 'Automatic Trust (Default)', 'PENDING'):
+            self.assertIn(label, value)
+        for label in ('Pin SSH host key', 'Server authentication', 'Import per-host key (legacy)',
+                      'Pin status', key.read_text()):
+            self.assertNotIn(label, value)
+        self.assertEqual(self.manager.managed.read_bytes(), before)
+        self.assertEqual(self.manager.known.read_bytes(), trust)
 
     def test_add_using_named_key_and_edit_preserves_auth(self):
         self.vault_fixture()
@@ -817,7 +916,7 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn('common', ui.direct_groups(data, 'node-01'))
         expected = ['2001:db8::10', '2222', 'hetzner', 'DE', 'VPS', '8 cores / 16 GB',
                     'pasarguard_node', 'high_throughput', 'batch_1', 'production',
-                    'Frankfurt', 'primary-pool', 'common', 'abuse_protected', 'UNPINNED']
+                    'Frankfurt', 'primary-pool', 'common', 'abuse_protected', 'PENDING']
         for width in (256, 96, 38):
             with self.subTest(width=width):
                 out = io.StringIO()

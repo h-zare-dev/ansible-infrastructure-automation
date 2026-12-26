@@ -22,7 +22,7 @@ The Linux module samples `/proc` and `/sys`, optionally reads `ip`/`tc` and read
 Existing INI commands keep the documented legacy behavior, including `host_key_checking=False` and the manual-bootstrap reset of ordinary `known_hosts`. That legacy path is **not hardened**. Do not use it as a fallback after an unexpected fingerprint mismatch. Managed YAML uses automatic SSH trust by default unless a manual verified pin exists. Automatic trust stores the first observed key in a private `.manager/auto_known_hosts/<server_id>` file using OpenSSH `accept-new` and a stable host-key alias; later key changes are refused. This is trust on first use, not independent identity verification: a malicious first connection can be trusted. Manual verified pins remain optional and use a separate `.manager/known_hosts` file with strict checking; it disables multiplexing so an old connection cannot hide an identity change. The normal controller SSH shortcuts remain independent and do not inherit this dedicated trust file automatically.
 
 1. Import the INI in shadow mode (see A2). Keep a verified backup and console access.
-2. Optionally, in the manager, choose Pin key. On the server's independently trusted provider console, run
+2. Optionally, in the manager, choose **SSH & credentials > SSH Trust Management > Manual Verification > Verify Single Server**. On the server's independently trusted provider console, run
    `awk '{print $1, $2}' /etc/ssh/ssh_host_ed25519_key.pub` to obtain the two fields and
    `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` to obtain the SHA256 fingerprint.
    The server's host key is different from the controller's SSH login key. Obtain the public host key and its SHA256 fingerprint through an independently trusted provider console or server provisioning channel; never trust an unauthenticated network scan as the sole source. Supply the key and independently obtained fingerprint. Mismatches and conflicting effective SSH options are rejected.
@@ -32,7 +32,7 @@ Existing INI commands keep the documented legacy behavior, including `host_key_c
 
 ### Bulk host-key migration
 
-Open **SSH & credentials > Bulk import verified host keys [5]**. Supply the path to a
+Open **SSH & credentials > SSH Trust Management > Manual Verification > Import Verified Host Keys**. Supply the path to a
 regular, operator/root-owned OpenSSH `known_hosts` file that contains public host keys
 whose identities were independently verified through provider consoles, trusted
 provisioning records or an already independently verified trust store. The manager
@@ -53,7 +53,7 @@ known_hosts entries, without guessing aliases. Duplicate identical records are
 deduplicated; multiple verified algorithms are supported (prefer Ed25519, then
 supported ECDSA/RSA). Conflicting same-algorithm keys, wildcard/negated records,
 revocations, certificate authorities, unsupported types and ambiguous endpoints
-require independent review. It reports READY, PINNED, MISSING and REVIEW and shows
+require independent review. It reports READY, VERIFIED, MISSING and REVIEW and shows
 only SHA256 fingerprints, not raw key material. Existing pins are never replaced
 by bulk import, and a conflict with a previously pinned host blocks the entire
 batch. The source is not modified or retained.
@@ -61,12 +61,10 @@ batch. The source is not modified or retained.
 Review the list and answer `y` only if all READY keys were independently
 verified. Only READY hosts are changed; the existing transactional pin/inventory
 write and effective-variable validation apply. Cancellation writes nothing.
-The **Pin status [6]** view reports pinned and remaining hosts; verify missing or
-ambiguous identities with the provider console and use single pin or another
-verified source. Bulk import never activates managed YAML. Manual pins are optional; use the existing explicit Activate action even when some or all managed SSH hosts are not pinned. Do not infer identity merely from
+The **Automatic Trust (Default)** view shows the current policy and identity status; verify ambiguous identities using the Manual Verification submenu and a trusted provider console or verified source. Viewing automatic trust is read-only and does not clear a verified identity. Bulk import never activates managed YAML. Manual pins are optional; use the existing explicit Activate action even when some or all managed SSH hosts are not pinned. Do not infer identity merely from
 successful SSH login using an Ansible key.
 
-The Add/Edit wizard and SSH & credentials menu share the same authentication selector. Password input is hidden. Enter under Password inherits the existing shared Vault password; a non-empty password is an encrypted server-specific override. Explicit SSH key selection records an empty SSH password (key-only, no password fallback in Auto Bootstrap). For non-root or inherited users, the sudo credential selector offers shared Vault, a custom encrypted sudo password, or passwordless sudo. Per-server overrides are stored in `inventory/group_vars/all/host_credentials.yml`, indexed by immutable server ID. No plaintext password is stored in managed YAML, command arguments, or normal output. The credential update is prepared as ciphertext only after confirmation and rolled back on a failed inventory commit. Existing per-server login-key imports remain supported. Named login keys live in private `.manager/named_keys/<name>` files and may be reused by multiple hosts. Key registration copies an existing operator-owned unencrypted private key; it does not install keys remotely. Use an operator-controlled SSH agent for passphrase-protected keys. Bootstrap honors the selected login-key reference and existing encrypted credential behavior; Auto Bootstrap's separate official controller-key provisioning gate is unchanged. Managed trust supplies the per-host sudo credential to ordinary Ansible operations. Do not embed cleartext passwords or arbitrary commands in inventory variables.
+The Add/Edit wizard is the single interactive location for selecting server authentication. Password input is hidden. Enter under Password inherits the existing shared Vault password; a non-empty password is an encrypted server-specific override. Explicit SSH key selection records an empty SSH password (key-only, no password fallback in Auto Bootstrap). For non-root or inherited users, the sudo credential selector offers shared Vault, a custom encrypted sudo password, or passwordless sudo. Per-server overrides are stored in `inventory/group_vars/all/host_credentials.yml`, indexed by immutable server ID. No plaintext password is stored in managed YAML, command arguments, or normal output. The credential update is prepared as ciphertext only after confirmation and rolled back on a failed inventory commit. Existing per-server login-key references remain supported without a separate legacy import menu. Named login keys live in private `.manager/named_keys/<name>` files and may be reused by multiple hosts. Key registration copies an existing operator-owned unencrypted private key; it does not install keys remotely. Use an operator-controlled SSH agent for passphrase-protected keys. Bootstrap honors the selected login-key reference and existing encrypted credential behavior; Auto Bootstrap's separate official controller-key provisioning gate is unchanged. Managed trust supplies the per-host sudo credential to ordinary Ansible operations. Do not embed cleartext passwords or arbitrary commands in inventory variables.
 
 A readdress preserves the ID and the existing verified pin or automatic identity, so a changed host key remains blocked. After verifying an intentional reinstall or replacement through the provider, use Replace to create a new logical ID and review credentials; its first SSH connection records a new key unless manually pinned first. Old automatic trust files remain local for recovery. Decommission removes inventory membership; old local credentials are retained for recovery until the operator explicitly retires them. No provider API deletion. Upstream unsigned release artifacts, shared delegated writes, existing watchdog restart policy and firewall ownership are reviewed below; cryptographic upstream verification and global restart coordinator are outside this migration.
 
@@ -108,7 +106,7 @@ required; narrow terminals use a stacked layout, and redirected streams or
 | 1 — List / search servers | View separate Address and Port columns, provider/country, kind, deployment/performance/maintenance, functional groups (including parents), hardware, environment, location, pool and trust status. On narrow screens the metadata appears below each row, never hidden. Select a number or name for full details; type `/` to filter. |
 | 2 — Manage servers | Add, edit IP/metadata, rename, remove or replace. Existing servers can be selected by number or name. Select monitoring in the normal Add/Edit group list for independent monitoring targets. |
 | 3 — Groups & profiles | Browse direct members and child groups, create provider/deployment/performance/maintenance/environment profiles, edit deployment suggestions, change membership in bulk. |
-| 4 — SSH & credentials | Pin host keys individually or in bulk from verified sources, view pin status, choose per-server authentication, import existing per-host keys and register reusable named keys. |
+| 4 — SSH & credentials | SSH Key Management lists registered key types and assignment counts, with Import/Rename/Replace/Remove. SSH Trust Management displays the automatic policy and provides optional Manual Verification (single or bulk). Authentication selection lives in Add/Edit Server. |
 | 5 — Import & migration | Import INI/CSV, validate YAML, explicitly activate it or select Classic. |
 | 6 — Help & commands | Migration sequence and copyable commands for the current inventory directory. |
 | 0 — Back / Exit | Return to the parent menu, or exit at the main menu. |
@@ -129,9 +127,50 @@ The Add/Edit/Replace flow is:
 
 Each field is validated before proceeding: hostname, IP/DNS, port range and duplicate host/port, actual ISO 3166-1 alpha-2 countries, SSH user, authentication choice, profiles and functional groups. Lowercase country codes are normalized. A rejected field is re-prompted without discarding earlier answers. Use `:back` at the port prompt to correct the address; Ctrl-C cancels unsaved changes. CSV import remains metadata-only and rejects the whole batch if any row is invalid. The final explicit commit validates the generated inventory.
 
-To register named keys before adding servers, open **SSH & credentials > Named SSH keys [4]**. Enter a unique label (for example `amazon`, `ovh`, `ansible`) and the path to the existing **private** key on the controller, not its `.pub` file. Confirm with y. The controller checks that the file is private, operator-owned and usable without a passphrase; it stores a mode-0600 copy in a mode-0700 directory. The original is unchanged. The shared controller key is always listed separately; no provider credentials are fabricated. Register once and choose the same label for any number of servers. Existing labels cannot be overwritten by this menu. Format-3 encrypted controller backup includes all registered copies.
+Open **SSH & credentials > SSH Key Management**. The table shows each
+registered key name, key type and number of directly assigned servers. The
+shared controller key remains separately available through the existing SSH
+configuration; it is not editable in this registry.
 
-**SSH host-key pinning is separate from authentication.** UNPINNED is a staged host without a manually verified identity; activation assigns AUTOMATIC trust. Manual pins remain optional. Selecting a login key does not pin the remote server, bypass verification or establish remote access. The manager itself performs no remote SSH. Passwords, private keys and raw host keys are never displayed in tables or server details. Enter returns from results; Ctrl-C cancels the current prompt and returns to the main menu. The command-line `import`, `validate` and `path` entry points remain unchanged.
+- **Import SSH Key:** enter a unique label (for example `amazon`, `ovh`,
+  `ansible`) and the path to an existing **private** key on the controller
+  (not its `.pub` file). It must be private, operator-owned and usable without
+  a passphrase. Confirm with y. The original is unchanged; the manager saves
+  a mode-0600 copy in a mode-0700 directory.
+- **Rename SSH Key:** select a registered label by number or name. Rename
+  updates all canonical managed login-key references in the inventory;
+  if inventory validation fails, the new copy is removed and the original
+  remains usable. Existing Vault records, server identities and source files
+  are unchanged. Inventory references outside canonical assignments block
+  maintenance until reviewed; Classic and private overrides are never rewritten.
+- **Replace SSH Key:** select a label and supply a valid replacement key.
+  The same label and server assignments are preserved. Before confirming,
+  independently authorize the replacement public key on each affected server
+  and keep a secure backup of the old key. This action only replaces the local
+  private copy; it does not install a key or verify remote access.
+- **Remove SSH Key:** removal is blocked if the key is assigned to any server
+  or a reference outside managed assignments is detected. Switch those server
+  assignments in Edit Server first. The original external key file is never
+  deleted. Review out-of-band SSH configuration and dynamic references before
+  key maintenance; inventory checks cannot discover all such use.
+
+Format-3 encrypted controller backups contain registered copies. Run a verified
+backup before rotation. Do not run external Ansible processes or manually edit
+private inventory during key maintenance.
+
+**SSH host identity verification is separate from authentication.** The **SSH
+Trust Management** screen shows AUTOMATIC, VERIFIED, PENDING and MONITORING
+counts. PENDING means a staged server lacks a managed trust policy; activation
+assigns AUTOMATIC unless a verified identity already exists. VERIFIED means
+manually verified host key, not live connectivity; MONITORING records are never
+SSH targets. Automatic trust records the first observed host key, which is not
+independent verification. Manual Verification is optional, with single-server
+or verified-file import. The default policy view is read-only and never
+downgrades an existing verified identity or resets a trust file. Selecting a
+login key does not verify the remote host. Passwords, private keys and raw host
+keys are never shown in tables or server details. Enter returns from results;
+Ctrl-C cancels the unsaved operation and returns to the main menu. The
+command-line `import`, `validate` and `path` entry points remain unchanged.
 
 ### Monitoring-only servers
 
@@ -139,7 +178,7 @@ Keep independently administered servers in the inventory manager and Prometheus
 target list without authorizing Ansible access. Use **Manage servers > Add server**
 or **Edit server / IP**, select the numbered **monitoring** functional group
 alone, then review and answer `y`. No separate menu or SSH authentication/port/pin
-prompt is needed. The list shows group `monitoring` and trust `MONITORING ONLY`.
+prompt is needed. The list shows group `monitoring` and trust `MONITORING`.
 The deployment profile named monitoring remains separate: selecting a deployment
 profile is not equivalent to selecting the functional group. If an imported
 inventory already has a real execution group named monitoring, rename that
