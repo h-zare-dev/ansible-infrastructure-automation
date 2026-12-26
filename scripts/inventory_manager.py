@@ -1387,7 +1387,8 @@ class Manager:
                 if page is None:
                     terminal.page('Main menu', version)
                     terminal.panel(ui.controller_info() + self.menu_status())
-                    action = terminal.choice(ui.HOME, 'Exit')
+                    options = ui.HOME
+                    action = terminal.choice(options, 'Exit')
                     if action is None:
                         return
                     if action in ui.PAGES:
@@ -1402,7 +1403,13 @@ class Manager:
                                 self.show_named_keys(data, terminal)
                             else:
                                 self.trust_summary(data, terminal)
-                    action = terminal.choice(ui.PAGES[page])
+                    options = ui.PAGES[page]
+                    if page in ('Inventory Tools', 'Migration & Compatibility'):
+                        state = self.migration_state()
+                        terminal.panel(self.inventory_selection(state))
+                        if page == 'Migration & Compatibility':
+                            options = ui.MIGRATION_OPTIONS[state]
+                    action = terminal.choice(options)
                     if action is None:
                         page = ui.PARENTS.get(page)
                         continue
@@ -1411,7 +1418,7 @@ class Manager:
                         continue
                 if not action:
                     continue
-                item = next(item for item in (ui.HOME if page is None else ui.PAGES[page]) if item[4] == action)
+                item = next(item for item in options if item[4] == action)
                 terminal.page(item[1], version, item[2])
                 if action == '1':
                     self.browse_servers(terminal, version)
@@ -1440,6 +1447,18 @@ class Manager:
                 except KeyboardInterrupt:
                     page = None
 
+    def migration_state(self):
+        if self.active.exists() or self.active.is_symlink():
+            return 'active'
+        if self.managed.exists() or self.managed.is_symlink():
+            return 'staged'
+        return 'not_imported'
+
+    def inventory_selection(self, state):
+        return [('Selection', 'Managed YAML (marker set)' if state == 'active' else 'Classic INI'),
+                ('Managed YAML', {'active': 'Selected', 'staged': 'Staged; not selected',
+                                  'not_imported': 'Not imported'}[state])]
+
     def menu_status(self):
         rows = [('Inventory', self.directory)]
         managed = self.managed.exists() or self.managed.is_symlink()
@@ -1463,7 +1482,7 @@ class Manager:
                       ('SSH trust', f"{pinned} verified / {sum(v.get('controller_trust_mode') == 'automatic' for v in managed_hosts(data).values())} automatic"),
                      ('Monitoring-only', len(monitoring_catalog(data)))]
         except (local.BackupError, OSError, ValueError, TypeError, KeyError):
-            rows.append(('Inventory status', 'Needs review; open Import & migration'))
+            rows.append(('Inventory status', 'Needs review; open Inventory Tools'))
         return rows
 
     def browse_snapshot(self):
@@ -1500,21 +1519,72 @@ class Manager:
                 terminal.note('Unknown server. Select a displayed number or name.', 'red')
                 terminal.pause()
 
+    def validate_managed(self, data):
+        require(staged_parse(self.directory, private_read(self.managed), check_pins=True,
+                             vault_file=self.vault_file) == data, 'Inventory validation failed.')
+        self.active_path()
+
+    def activate_managed(self, terminal, *, review=False):
+        # Unpinned hosts are valid candidates. Preserve verified host keys and
+        # fill in automatic first-use trust at activation; never require a pin.
+        data = self.load()
+        revision = digest(private_read(self.managed))
+        self.validate_managed(data)
+        managed = managed_hosts(data)
+        verified = sum(verified_host_identity(v) for v in managed.values())
+        if review:
+            terminal.heading('Review managed YAML', f'{len(data["hosts"])} servers / {len(data["groups"])} groups')
+            ui.host_table(terminal, data, sorted(data['hosts']))
+            terminal.note('Validation passed. Review group membership before activating. '
+                          'For independent monitoring targets, decline activation, then use Edit server / IP '
+                          'to select the monitoring group alone. Resume here when ready.')
+        terminal.note(f'{len(managed)} managed servers / {len(monitoring_catalog(data))} monitoring-only (no SSH).')
+        terminal.note(f'{verified} manually verified / {len(managed) - verified} automatic on activation.')
+        terminal.note('Manual SSH host key verification is optional.')
+        if confirm(terminal, 'Use managed inventory (automatic SSH trust where no manual pin exists)?'):
+            enable_automatic_trust(data)
+            self.commit(data, revision)
+            local.atomic_bytes(self.active, b'managed\n', 0o600)
+            terminal.note('Managed YAML selected. Set ANSIBLE_INVENTORY as described in README.md (Inventory Manager).', 'green')
+        else:
+            terminal.note('Selection unchanged.', 'yellow')
+            if review:
+                terminal.note('YAML remains staged. Review or edit it and resume migration later.')
+
+    def migration_wizard(self, terminal):
+        # The menu state is informational; recheck it under the exclusive lock.
+        state = self.migration_state()
+        require(state != 'active', 'Managed YAML is already selected.')
+        if state == 'not_imported':
+            if not confirm(terminal, 'Import Classic INI into staged YAML (original INI remains unchanged)?'):
+                terminal.note('Migration cancelled; no YAML created.', 'yellow')
+                return
+            self.import_ini()
+        else:
+            terminal.note('Using existing staged YAML; no re-import.')
+        self.activate_managed(terminal, review=True)
+
     def run_action(self, option, terminal):
         # Called under the existing exclusive inventory lock. Keep all existing
         # validation, confirmation and rollback semantics in the backend.
         if option == 'validate':
+            require(self.migration_state() != 'not_imported', 'No managed YAML. Open Migration & Compatibility first.')
             data = self.load()
-            require(staged_parse(self.directory, private_read(self.managed), check_pins=True, vault_file=self.vault_file) == data, 'Inventory validation failed.')
-            self.active_path()
+            self.validate_managed(data)
             terminal.note(f'Validated managed YAML inventory; hosts: {len(data["hosts"])}', 'green')
+            return
+        if option == 'migration':
+            self.migration_wizard(terminal)
+            return
+        if option == '9':
+            self.activate_managed(terminal)
             return
         if option == '2':
             self.import_ini()
             terminal.note('YAML staged successfully. Classic INI remains selected.', 'green')
             return
         if option == '10':
-            if confirm(terminal, 'Switch selection to legacy INI? Monitoring-only exclusions apply only to managed YAML.'):
+            if confirm(terminal, 'Switch selection to legacy INI? Managed changes are not synced to INI; monitoring-only exclusions will not apply.'):
                 self.active.unlink(missing_ok=True)
                 terminal.note('Classic INI selected. Set ANSIBLE_INVENTORY as described in README.md (Inventory Manager).', 'green')
             else:
@@ -1569,17 +1639,6 @@ class Manager:
         revision = digest(private_read(self.managed))
         if option == 'bulk_pin':
             self.bulk_pin(data, revision, terminal)
-            return
-        if option == '9':
-            terminal.note(f'{len(managed_hosts(data))} managed servers / {len(monitoring_catalog(data))} monitoring-only (no SSH).')
-            require(staged_parse(self.directory, private_read(self.managed), check_pins=True, vault_file=self.vault_file) == data, 'Inventory validation failed.')
-            if confirm(terminal, 'Use managed inventory (automatic SSH trust where no manual pin exists)?'):
-                enable_automatic_trust(data)
-                self.commit(data, revision)
-                local.atomic_bytes(self.active, b'managed\n', 0o600)
-                terminal.note('Managed YAML selected. Set ANSIBLE_INVENTORY as described in README.md (Inventory Manager).', 'green')
-            else:
-                terminal.note('Selection unchanged.', 'yellow')
             return
         if option == '12':
             # Bulk CSV is deliberately limited to non-secret metadata.

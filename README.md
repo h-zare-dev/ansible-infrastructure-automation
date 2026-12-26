@@ -937,21 +937,25 @@ inventory_manager menu
 1. Verify a recent encrypted controller backup using the existing
    [backup workflow](#playbook-quick-reference). Stop other inventory edits and
    deployments during migration.
-2. Open **5 — Import & migration > 1 — Import classic INI** once. The manager
-   creates `hosts.managed.yml`, checks equivalent Ansible host/group variables,
-   and leaves the original INI unchanged. If staged YAML already exists, skip
-   import and continue with the same inventory directory. Do not copy only the
-   YAML away from its associated private files and manager state.
-3. Review the server list, functional groups, and authentication. Use
-   **Manage servers > Edit server / IP** to correct metadata or select
-   `monitoring` alone for independently administered servers. Manual SSH host
-   key verification is optional.
-4. Open **5 — Import & migration > 3 — Validate managed YAML**. Resolve any
-   validation errors before proceeding.
-5. Open **5 — Import & migration > 4 — Activate managed YAML** and press `y`.
-   Existing verified identities are retained; other managed hosts use automatic
-   first-use SSH trust. A missing manual pin does not block activation.
-6. Exit with `0` and select the active inventory in your shell as shown below.
+2. Open **5 — Inventory Tools > 2 — Migration & Compatibility > 1 — Migrate INI to YAML**.
+   Confirm with `y` to create `hosts.managed.yml`. The wizard checks equivalent
+   Ansible host/group variables, leaves the original INI unchanged, validates
+   the candidate, and shows the server list and groups. If staged YAML already
+   exists, the menu offers **Resume YAML migration** instead; it does not import
+   again. Keep the same inventory directory and all associated private files
+   and manager state.
+3. Review the candidate. To change metadata, credentials or group memberships,
+   decline activation (`n` or Enter), return to **Manage servers > Edit server / IP**,
+   and select `monitoring` alone for independently administered servers that
+   must not be SSH targets. Resume migration after reviewing the changes.
+4. Approve activation with `y` only when ready. Existing verified identities are
+   retained; all other managed hosts use automatic first-use SSH trust. Manual
+   verification is optional; even a completely unpinned inventory may activate.
+   Existing invalid/conflicting trust settings and other validation errors must
+   still be resolved. Monitoring-only hosts need no SSH trust at all.
+5. Exit with `0` and select the active inventory in your shell as shown below.
+   Once activated, the migration menu only offers **Switch to Classic**; validation
+   remains available under **Inventory Tools > Validate Inventory**.
 
 ### Select the active inventory in Ansible
 
@@ -978,9 +982,10 @@ ansible-playbook --vault-password-file "$VAULT_PASSWORD_FILE" \
   playbooks/site.yml --limit node-01,node-02 --list-hosts
 ```
 
-To return to Classic, select **5 — Import & migration > 5 — Switch to Classic**,
+To return to Classic, select **5 — Inventory Tools > 2 — Migration & Compatibility > 1 — Switch to Classic**,
 confirm `y`, then repeat shell selection with `inventory_manager path`. Classic
-has no monitoring-only exclusion. Do not switch to Classic to bypass an SSH
+has no monitoring-only exclusion and does not receive managed YAML changes.
+Do not switch to Classic to bypass an SSH
 identity mismatch. Do not edit the frozen source INI during managed operation.
 
 ### Main menu reference
@@ -988,10 +993,10 @@ identity mismatch. Do not edit the frozen source INI during managed operation.
 | Menu | Submenus and purpose |
 | --- | --- |
 | **1 — List / search servers** | View server metadata, groups, address and port separately; enter a number or name for details, `/` to search. |
-| **2 — Manage servers** | 1 Add server; 2 Edit server / IP; 3 Rename server; 4 Remove server; 5 Replace server. |
+| **2 — Manage servers** | 1 Add server; 2 Bulk import servers (CSV); 3 Edit server / IP; 4 Rename server; 5 Replace server; 6 Remove server. |
 | **3 — Groups & profiles** | 1 Browse groups; 2 Manage profiles; 3 Bulk group membership. |
 | **4 — SSH & credentials** | 1 SSH Key Management; 2 SSH Trust Management. |
-| **5 — Import & migration** | 1 Import classic INI; 2 Bulk CSV import; 3 Validate managed YAML; 4 Activate managed YAML; 5 Switch to Classic. |
+| **5 — Inventory Tools** | 1 Validate Inventory; 2 Migration & Compatibility (state-aware one-time migration, resume staged YAML, or switch to Classic). |
 | **0 — Back / Exit** | Return to the parent menu or exit from the main menu. |
 
 Use the displayed numbers. Server and group selections support comma-separated
@@ -1003,7 +1008,7 @@ it does not indicate live server health. `NO_COLOR=1` disables colors.
 
 ### Add and edit servers
 
-Open **2 — Manage servers > 1 — Add server** (or **2 — Edit server / IP**).
+Open **2 — Manage servers > 1 — Add server** (or **3 — Edit server / IP**).
 Follow the numbered selections at each step:
 
 1. Enter a unique server name and address (IP or DNS), then select the provider.
@@ -1123,7 +1128,7 @@ Classic INI does not apply the monitoring-only exclusion.
 
 ### Bulk CSV import and noninteractive commands
 
-Use **5 — Import & migration > 2 — Bulk CSV import** with a local CSV containing
+Use **2 — Manage servers > 2 — Bulk import servers (CSV)** with a local CSV containing
 exactly the following columns. Use semicolons between functional groups:
 
 ```csv

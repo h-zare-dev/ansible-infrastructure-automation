@@ -39,6 +39,10 @@ milestones), including adaptive Optimize and Inventory Manager refinements.
 - Numbered multi-select bulk group membership; no manual group-name entry.
   Preserve SSH identities on address changes; confirmed Replace starts a new identity.
 
+- Move bulk CSV import to Manage servers; replace Import & migration with
+  Inventory Tools and a state-aware INI-to-YAML migration wizard. Resume staged
+  YAML without re-import, preview local validation, optionally activate using
+  automatic SSH trust for unpinned hosts, or switch explicitly to Classic.
 - Removed the redundant terminal Help menu; the README is the complete
   operator guide, including migration, activation, credentials and examples.
 - Simplified SSH menus: named login-key management (type and assignment
