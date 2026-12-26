@@ -21,7 +21,7 @@ def allowed(name):
         return True
     if re.fullmatch(r'inventory/\.manager/named_keys/[a-z][a-z0-9_-]{0,62}', name):
         return True
-    if re.fullmatch(r'inventory/\.manager/keys/[0-9a-f]{32}', name) or re.fullmatch(r'inventory/\.manager/retired/[0-9a-f]{32}/host_vars(?:\.(?:yml|yaml|json)|/[A-Za-z0-9_][A-Za-z0-9_.-]*)?', name):
+    if re.fullmatch(r'inventory/\.manager/(?:keys|auto_known_hosts)/[0-9a-f]{32}', name) or re.fullmatch(r'inventory/\.manager/retired/[0-9a-f]{32}/host_vars(?:\.(?:yml|yaml|json)|/[A-Za-z0-9_][A-Za-z0-9_.-]*)?', name):
         return True
     return bool(re.fullmatch(r'inventory/(?:host_vars|group_vars)/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)?', name))
 
@@ -41,7 +41,7 @@ def path_for(paths, name):
 def collect(paths):
     root = paths.repository
     candidates = {name for name in FIXED if (root / name).exists() or (root / name).is_symlink()}
-    for sub in ('inventory/host_vars', 'inventory/group_vars', 'inventory/.manager/keys', 'inventory/.manager/named_keys', 'inventory/.manager/retired'):
+    for sub in ('inventory/host_vars', 'inventory/group_vars', 'inventory/.manager/keys', 'inventory/.manager/auto_known_hosts', 'inventory/.manager/named_keys', 'inventory/.manager/retired'):
         directory = root / sub
         if directory.is_symlink():
             raise old.BackupError('Symlinked inventory directory.')
@@ -62,7 +62,7 @@ def collect(paths):
 def check_names(names):
     if len(names) > 1024 or any(not allowed(n) for n in names):
         raise old.BackupError('Invalid optional inventory archive entries.')
-    if (names & BASE or 'inventory/.manager/active' in names or any('/.manager/keys/' in n for n in names)) and not BASE <= names:
+    if (names & BASE or 'inventory/.manager/active' in names or any('/.manager/keys/' in n or '/.manager/auto_known_hosts/' in n for n in names)) and not BASE <= names:
         raise old.BackupError('Incomplete managed inventory archive.')
 
 
@@ -71,7 +71,7 @@ def read_extra(paths, name):
     old.require_regular(path)
     if path.stat().st_uid != os.geteuid():
         raise old.BackupError('Inventory file is not owned by the operator.')
-    if name in FIXED or '/.manager/keys/' in name or '/.manager/named_keys/' in name:
+    if name in FIXED or '/.manager/keys/' in name or '/.manager/named_keys/' in name or '/.manager/auto_known_hosts/' in name:
         return manager.private_read(path)
     return path.read_bytes()
 

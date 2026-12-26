@@ -64,24 +64,40 @@ PAGES = {
     'Groups & profiles': [
         ('1', 'Browse groups', 'Direct members, child groups and metadata groups', 'cyan', 'groups'),
         ('2', 'Manage profiles', 'Provider, deployment, performance, maintenance and environment', 'green', '11'),
-        ('3', 'Bulk group membership', 'Add or remove multiple servers from a group', 'yellow', '13'),
+        ('3', 'Bulk group membership', 'Select servers and groups to add or remove', 'yellow', '13'),
     ],
     'SSH & credentials': [
-        ('1', 'Pin SSH host key', 'Verify identity against the provider console', 'green', '7'),
-        ('2', 'Server authentication', 'Select password or SSH key for an existing server', 'yellow', '8'),
-        ('3', 'Import per-host key (legacy)', 'Keep the previous per-server key workflow', 'yellow', '14'),
-        ('4', 'Named SSH keys', 'List and register reusable SSH login keys', 'green', 'named_keys'),
-        ('5', 'Bulk import verified host keys', 'Preview and pin from an independently verified file', 'green', 'bulk_pin'),
-        ('6', 'Pin status', 'Show pinned and remaining server identities', 'cyan', 'pin_status'),
+        ('1', 'SSH Key Management', 'Manage reusable SSH login keys', 'green', 'SSH Key Management'),
+        ('2', 'SSH Trust Management', 'Automatic or manual server identity verification', 'cyan', 'SSH Trust Management'),
+    ],
+    'SSH Key Management': [
+        ('1', 'Import SSH Key', 'Register an existing private login key', 'green', 'named_keys'),
+        ('2', 'Rename SSH Key', 'Update the label and assigned servers', 'yellow', 'rename_named_key'),
+        ('3', 'Replace SSH Key', 'Replace the local login key after authorizing the new one', 'yellow', 'replace_named_key'),
+        ('4', 'Remove SSH Key', 'Remove an unused registered key', 'red', 'remove_named_key'),
+    ],
+    'SSH Trust Management': [
+        ('1', 'Automatic Trust (Default)', 'View the default policy and current server identities', 'green', 'pin_status'),
+        ('2', 'Manual Verification (Advanced)', 'Optional verification against a trusted source', 'yellow', 'Manual Verification'),
+    ],
+    'Manual Verification': [
+        ('1', 'Verify Single Server', 'Verify identity against the provider console', 'green', '7'),
+        ('2', 'Import Verified Host Keys', 'Verify multiple servers from a trusted file', 'green', 'bulk_pin'),
     ],
     'Import & migration': [
         ('1', 'Import classic INI', 'Create a staged YAML inventory', 'green', '2'),
         ('2', 'Bulk CSV import', 'Add servers from non-secret CSV metadata', 'green', '12'),
-        ('3', 'Validate managed YAML', 'Verify local inventory, effective variables and pins', 'cyan', 'validate'),
-        ('4', 'Activate managed YAML', 'Requires verified pins for every host', 'magenta', '9'),
+        ('3', 'Validate managed YAML', 'Verify local inventory and effective SSH trust', 'cyan', 'validate'),
+        ('4', 'Activate managed YAML', 'Automatic SSH trust; manual verification optional', 'magenta', '9'),
         ('5', 'Switch to Classic', 'Select original INI; no files are deleted', 'yellow', '10'),
     ],
 }
+PARENTS = {
+    'SSH Key Management': 'SSH & credentials',
+    'SSH Trust Management': 'SSH & credentials',
+    'Manual Verification': 'SSH Trust Management',
+}
+
 HOME = [
     ('1', 'List / search servers', 'Browse inventory and server details', 'cyan', '1'),
     ('2', 'Manage servers', 'Add, edit, rename, remove or replace', 'green', 'Servers'),
@@ -234,14 +250,22 @@ FIELDS = (
 
 
 def direct_groups(data, name):
+    if data['hosts'].get(name, {}).get('server_management') == 'monitoring_only':
+        return ['monitoring']
     return sorted(g for g, spec in data['groups'].items() if name in spec['hosts'])
 
 
 def trust_label(variables):
-    return 'PINNED' if variables.get('controller_host_key') and variables.get('controller_trust_mode') == 'pinned' else 'UNPINNED'
+    if variables.get('server_management') == 'monitoring_only':
+        return 'MONITORING'
+    if variables.get('controller_trust_mode') == 'automatic':
+        return 'AUTOMATIC'
+    return 'VERIFIED' if variables.get('controller_host_key') and variables.get('controller_trust_mode') == 'pinned' else 'PENDING'
 
 
 def auth_label(v):
+    if v.get('server_management') == 'monitoring_only':
+        return 'Not used (monitoring only)'
     mode = v.get('controller_auth_mode')
     if mode == 'ssh_key':
         return 'SSH key: ' + v.get('controller_key_name', 'shared controller key')
@@ -257,7 +281,7 @@ def auth_label(v):
 def host_details(data, name):
     v = data['hosts'][name]
     return [('Server', name), ('Address', v.get('ansible_host', name)), ('SSH port', v.get('ansible_port', 22)),
-            ('SSH user', v.get('ansible_user', 'inherited / default')),
+            ('SSH user', 'Not used' if v.get('server_management') == 'monitoring_only' else v.get('ansible_user', 'inherited / default')),
             ('Authentication', auth_label(v)),
             ('Trust', trust_label(v)), ('Server ID', v.get('server_id', 'not assigned')),
             *[(label, v.get(key, 'not set')) for label, key in FIELDS],
@@ -357,6 +381,9 @@ def show_profiles(ui, profiles):
 def show_groups(ui, data):
     rows = [(name, len(spec['hosts']), ', '.join(spec['children']) or '—',
              ', '.join(spec['hosts']) or '—') for name, spec in sorted(data['groups'].items())]
+    monitors = sorted(n for n,v in data['hosts'].items() if v.get('server_management') == 'monitoring_only')
+    if monitors or 'monitoring' not in data['groups']:
+        rows.append(('monitoring (catalog only)', len(monitors), '—', ', '.join(monitors) or '—'))
     ui.table(('Group', 'Direct hosts', 'Child groups', 'Members'), rows)
 
 
@@ -422,7 +449,7 @@ def help_page(ui, directory, vault_file):
                ' --vault-password-file ' + shlex.quote(str(vault_file)))
     ui.heading('First-time migration')
     ui.note('1. Import classic INI (or use your existing staged YAML). 2. Review servers and groups. '
-            '3. Pin every host against a trusted provider fingerprint. 4. Validate and activate explicitly.', 'white')
+            '3. Select monitoring alone in Add/Edit server for monitoring-only; manual verification is optional. 4. Validate and activate explicitly.', 'white')
     ui.heading('Commands from the repository root')
     for example in (command + ' menu', command + ' validate', command + ' path',
                     'export ANSIBLE_INVENTORY="$(' + command + ' path)"',
@@ -433,5 +460,6 @@ def help_page(ui, directory, vault_file):
     ui.note('This manager operates on local inventory only; it never connects to managed servers. '
             'Activation changes the selection marker, not your shell environment. Use the export command '
             'in the correct inventory context before running playbooks. Classic is still supported. '
-            'Credentials stay in Vault; no provider servers are deleted.', 'white')
+            'Credentials stay in Vault; no provider servers are deleted. Monitoring-only records are not Ansible hosts; '
+            'run playbooks/operations/monitoring-targets.yml to update Prometheus targets on the controller.', 'white')
     ui.note('Full guide: docs/infrastructure-foundation.md')
