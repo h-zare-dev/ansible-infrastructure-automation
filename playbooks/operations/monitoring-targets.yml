@@ -1,0 +1,14 @@
+---
+- name: Refresh Prometheus targets without contacting inventory servers
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_become: false
+  tasks:
+    - name: Reconcile controller monitoring targets
+      ansible.builtin.import_role:
+        name: monitoring
+        tasks_from: targets

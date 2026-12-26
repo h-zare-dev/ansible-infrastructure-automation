@@ -4,7 +4,7 @@
   gather_facts: false
   roles:
     - role: controller_known_hosts
-      when: not (bootstrap_auto_mode | default(false) | bool) and (controller_trust_mode | default('legacy')) != 'pinned'
+      when: not (bootstrap_auto_mode | default(false) | bool) and (controller_trust_mode | default('legacy')) not in ['pinned', 'automatic']
 
 - name: Bootstrap server
   hosts: "{{ bootstrap_host }}"
