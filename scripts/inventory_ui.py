@@ -87,6 +87,7 @@ PAGES = {
     'Inventory Tools': [
         ('1', 'Validate Inventory', 'Verify local managed YAML and effective SSH trust', 'cyan', 'validate'),
         ('2', 'Migration & Compatibility', 'Migrate to managed YAML or switch back to Classic', 'blue', 'Migration & Compatibility'),
+        ('3', 'Automatic Inventory Selection', 'Enable or disable the persistent Ansible inventory default', 'green', 'default_selector'),
     ],
     # Only the action appropriate to the current on-disk state is shown.
     'Migration & Compatibility': [],

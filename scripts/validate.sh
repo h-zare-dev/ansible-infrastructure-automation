@@ -38,6 +38,7 @@ yaml_targets=(
   molecule
   tests/release
   requirements.yml
+  inventory/controller_inventory.yml
   inventory/group_vars/all/vars.yml
   inventory/group_vars/all/vault.yml.example
   inventory/group_vars/ssh_ubuntu.yml
@@ -56,6 +57,7 @@ python3 -m unittest discover -s tests/release -p 'test_operational_hardening.py'
 python3 -m unittest discover -s tests/release -p 'test_network_policies.py' -v
 python3 -m unittest discover -s tests/release -p 'test_optimization*.py' -v
 python3 -m unittest discover -s tests/release -p 'test_infrastructure_foundation.py' -v
+python3 -m unittest discover -s tests/release -p 'test_inventory_selector.py' -v
 ansible-playbook -i localhost, -c local playbooks/operations/audit.yml -e 'ansible_become=false audit_sample_seconds=1' --check
 ansible-playbook -i localhost, tests/release/optimization_adaptive_report.yml
 

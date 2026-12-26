@@ -70,7 +70,7 @@ A readdress preserves the ID and the existing verified pin or automatic identity
 
 ### Recovery
 
-The existing backup menus, age encryption, optional Telegram upload and timer remain. Format 2 archives remain readable/writable for legacy-only inventories. Format 3 is selected when additional private state exists and includes the original INI, managed YAML, source digest, active selection, pins, per-ID automatic trust files, custom profiles, imported per-host and reusable named login keys, encrypted per-host Vault and private host/group overrides (including archived overrides for removed hosts). Only allowlisted paths are accepted. Symlinks, duplicate entries, unsafe paths, oversize archives and missing required managed state fail verification. Restored data is validated in private staging using the archive's Vault password and Ansible tooling before files are created; aliases are regenerated for the selected inventory. Restore still refuses to overwrite an existing destination and does not run remote provisioning. Manually referenced keys outside the manager, operator SSH configuration, and arbitrary external files are not included. Verify them independently. Existing format-1 archives use the documented legacy recovery path.
+The existing backup menus, age encryption, optional Telegram upload and timer remain. Format 2 archives remain readable/writable for legacy-only inventories. Format 3 is selected when additional private state exists and includes the original INI, managed YAML, source digest, active selection, persistent default selector, pins, per-ID automatic trust files, custom profiles, imported per-host and reusable named login keys, encrypted per-host Vault and private host/group overrides (including archived overrides for removed hosts). Only allowlisted paths are accepted. Symlinks, duplicate entries, unsafe paths, oversize archives and missing required managed state fail verification. Restored data is validated in private staging using the archive's Vault password and Ansible tooling before files are created; aliases are regenerated for the selected inventory. Restore still refuses to overwrite an existing destination and does not run remote provisioning. Manually referenced keys outside the manager, operator SSH configuration, and arbitrary external files are not included. Verify them independently. Existing format-1 archives use the documented legacy recovery path.
 
 ## A2 · Interactive inventory and profiles
 
@@ -79,9 +79,14 @@ for the complete operator workflow, migration, menu reference, activation and
 shell selection commands. This document describes the implementation and safety
 boundaries. The original INI remains frozen while managed inventory is in use.
 A manual INI change after import blocks management until reconciled; there is no
-silent overwrite. Keep one selected source. Normal `ansible-playbook` without a
-selection still uses the classic default; automatic mode switching is not
-introduced by this release. Do not roll back to legacy SSH trust after a mismatch.
+silent overwrite. Keep one selected source. Normal `ansible-playbook` without an explicit override uses the Classic default
+until the operator enables Automatic Inventory Selection in Inventory Tools.
+The selector is per checkout and follows the selected mode in every new
+Ansible invocation. It does not update shell startup files, change global
+SSH policy, or rewrite Classic INI. Explicit inventory arguments and
+environment overrides continue to work. A selected invalid managed inventory
+fails closed; Ansible's project configuration also rejects unparsed inventory
+sources. Do not roll back to legacy SSH trust after a mismatch.
 
 ### Terminal interface
 
@@ -101,7 +106,7 @@ required; narrow terminals use a stacked layout, and redirected streams or
 | 2 — Manage servers | Add, bulk CSV import, edit IP/metadata, rename, replace or remove. Existing servers can be selected by number or name. Select monitoring in the normal Add/Edit group list for independent monitoring targets. |
 | 3 — Groups & profiles | Browse direct members and child groups, create provider/deployment/performance/maintenance/environment profiles, edit deployment suggestions, change membership in bulk. |
 | 4 — SSH & credentials | SSH Key Management lists registered key types and assignment counts, with Import/Rename/Replace/Remove. SSH Trust Management displays the automatic policy and provides optional Manual Verification (single or bulk). Authentication selection lives in Add/Edit Server. |
-| 5 — Inventory Tools | Validate Inventory independently, or open Migration & Compatibility. The wizard imports only if necessary, validates and previews YAML, then asks whether to activate. An active selection shows Switch to Classic instead. Manual SSH pins remain optional. |
+| 5 — Inventory Tools | Validate Inventory independently, or open Migration & Compatibility. The wizard imports only if necessary, validates and previews YAML, then asks whether to activate. An active selection shows Switch to Classic instead. Enable or disable Automatic Inventory Selection independently. Manual SSH pins remain optional. |
 | 0 — Back / Exit | Return to the parent menu, or exit at the main menu. |
 
 Changes are previewed and explicitly confirmed with `[y/N]` (Enter or n cancels, y confirms); IDs are immutable except Replace.
@@ -226,7 +231,7 @@ node-demo,192.0.2.40,22,hetzner,DE,common;pasarguard_nodes
 
 Provider profiles suggest SSH users, Deployment profiles suggest functional groups, Performance profiles label workload for future measured tuning. Existing role memberships are preserved by default; review the functional groups in the edit prompt when changing a profile. `meta_provider_*`, `meta_country_*`, `meta_location_*`, `meta_kind_*`, `meta_deployment_*`, `meta_performance_*`, `meta_env_*`, `meta_pool_*` and `meta_maintenance_*` are derived selection groups. They are reserved for the manager. `pasarguard_nodes`, `port_forward_nodes`, `common`, `ssh_ubuntu` and other existing groups continue to drive playbooks. Iran-based servers selected with country IR or the Iran tunnel profile receive `iran_ip_block_enabled: false`; review ambiguous imported hosts explicitly. The Performance label does not apply tuning or change Optimize behavior.
 
-Ansible parses the INI in place and the candidate YAML is validated using both the Ansible parser and the inventory CLI. Direct groups, hierarchy, variables and effective host variables must match (except new IDs). Adjacent private overrides are retained and rename moves standard host_vars entries with rollback on validation failure. Unsupported/ambiguous inputs (duplicate SSH endpoints, conflicting groups, unsupported vars, unverified SSH overrides) stop migration. A file lock serializes the manager and backup, a revision hash detects external edits, and private writes use atomic replacement. Raw Ansible commands and manual file editors do not participate in this lock; do not run deployment or manual changes during an inventory transition. A multi-file crash can leave managed selection blocked until the last verified backup is restored; the tool never falls back to unverified pins.
+Ansible parses the INI in place and the candidate YAML is validated using both the Ansible parser and the inventory CLI. Direct groups, hierarchy, variables and effective host variables must match (except new IDs). Adjacent private overrides are retained and rename moves standard host_vars entries with rollback on validation failure. Unsupported/ambiguous inputs (duplicate SSH endpoints, conflicting groups, unsupported vars, unverified SSH overrides) stop migration. A file lock serializes the manager and backup, a revision hash detects external edits, and private writes use atomic replacement. The default selector takes a shared lock while resolving and parsing the selected file. Explicit inventory commands and manual file editors do not participate in this lock; the selector releases the lock before play execution. Do not run deployment or manual changes during an inventory transition. A multi-file crash can leave managed selection blocked until the last verified backup is restored; the tool never falls back to unverified pins.
 
 Examples using existing playbooks after selecting managed inventory:
 

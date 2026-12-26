@@ -953,40 +953,63 @@ inventory_manager menu
    verification is optional; even a completely unpinned inventory may activate.
    Existing invalid/conflicting trust settings and other validation errors must
    still be resolved. Monitoring-only hosts need no SSH trust at all.
-5. Exit with `0` and select the active inventory in your shell as shown below.
-   Once activated, the migration menu only offers **Switch to Classic**; validation
-   remains available under **Inventory Tools > Validate Inventory**.
+5. Enable **5 — Inventory Tools > 3 — Automatic Inventory Selection** once
+   to make the selected mode the default for ordinary Ansible commands.
+   The migration menu only offers **Switch to Classic** after activation.
 
 ### Select the active inventory in Ansible
 
-Activation changes the local selection marker, **not** the environment of the
-shell that launched the manager. Run these commands after activation, after
-switching to Classic, and in each new shell, using the same function and paths
-from [Open the manager](#open-the-manager) above:
+From the repository root, open the Inventory Manager:
+
+```bash
+python3 scripts/inventory_manager.py menu
+```
+
+Choose **5 — Inventory Tools > 3 — Automatic Inventory Selection**, then confirm
+with `y`. This saves a private local setting, not a change to your shell startup
+files or tracked configuration. The repository's native inventory plugin
+follows the current Classic/Managed YAML selection on every invocation, so
+new SSH sessions and restarts do not require another export. If you previously
+exported an inventory override, remove it once in that shell:
+
+```bash
+unset ANSIBLE_INVENTORY
+ansible-inventory --graph
+ansible-playbook playbooks/site.yml --list-hosts
+```
+
+For encrypted inventories, retain your usual Vault configuration or
+`--vault-password-file` argument. The selector records only the path used for
+local validation when a non-default Vault password file was specified.
+
+The dashboard reports whether automatic selection is enabled and warns if
+`ANSIBLE_INVENTORY` overrides it. The setting is per checkout and is included in
+encrypted controller backups. It is not enabled automatically for existing
+Classic installations. When enabled, invalid selected managed inventory stops
+execution rather than falling back to INI. Explicit `-i` and environment
+inventory overrides remain supported, including `-i localhost,` for recovery.
+The repository's `ansible.cfg` must be in use; the selector does not change
+system-wide Ansible settings.
+
+To return to Classic while keeping automatic selection, use
+**5 — Inventory Tools > 2 — Migration & Compatibility > 1 — Switch to Classic**.
+To disable automatic selection, use **5 > 3** again. Both choices require
+confirmation. Classic does not receive managed YAML changes and has no
+monitoring-only exclusion. Do not select Classic to bypass an SSH identity
+mismatch or edit the frozen source INI during managed operation.
+
+For a separate private inventory directory or a one-off manual selection,
+use the existing manager function from [Open the manager](#open-the-manager):
 
 ```bash
 selected_inventory="$(inventory_manager path)" &&
   test -n "$selected_inventory" &&
-  export ANSIBLE_INVENTORY="$selected_inventory" &&
-  ansible-inventory --vault-password-file "$VAULT_PASSWORD_FILE" --graph
+  ansible-inventory -i "$selected_inventory" --vault-password-file "$VAULT_PASSWORD_FILE" --graph
 ```
 
-If your inventory does not use Vault, omit `--vault-password-file` from the last
-command. Stop if any command fails; do not run playbooks using a stale selection.
-Confirm the selected path (`printf '%s\n' "$ANSIBLE_INVENTORY"`) and expected
-host graph. With no explicit selection Ansible still defaults to Classic
-`inventory/hosts.ini`. Preview targets before deploying:
-
-```bash
-ansible-playbook --vault-password-file "$VAULT_PASSWORD_FILE" \
-  playbooks/site.yml --limit node-01,node-02 --list-hosts
-```
-
-To return to Classic, select **5 — Inventory Tools > 2 — Migration & Compatibility > 1 — Switch to Classic**,
-confirm `y`, then repeat shell selection with `inventory_manager path`. Classic
-has no monitoring-only exclusion and does not receive managed YAML changes.
-Do not switch to Classic to bypass an SSH
-identity mismatch. Do not edit the frozen source INI during managed operation.
+Omit the Vault flag if it is unnecessary. Use the same explicit `-i` for
+subsequent playbooks, or export `ANSIBLE_INVENTORY` intentionally. A migration
+staging directory does not change the default of another checkout.
 
 ### Main menu reference
 
@@ -996,7 +1019,7 @@ identity mismatch. Do not edit the frozen source INI during managed operation.
 | **2 — Manage servers** | 1 Add server; 2 Bulk import servers (CSV); 3 Edit server / IP; 4 Rename server; 5 Replace server; 6 Remove server. |
 | **3 — Groups & profiles** | 1 Browse groups; 2 Manage profiles; 3 Bulk group membership. |
 | **4 — SSH & credentials** | 1 SSH Key Management; 2 SSH Trust Management. |
-| **5 — Inventory Tools** | 1 Validate Inventory; 2 Migration & Compatibility (state-aware one-time migration, resume staged YAML, or switch to Classic). |
+| **5 — Inventory Tools** | 1 Validate Inventory; 2 Migration & Compatibility (state-aware one-time migration, resume staged YAML, or switch to Classic); 3 Automatic Inventory Selection (persistent default). |
 | **0 — Back / Exit** | Return to the parent menu or exit from the main menu. |
 
 Use the displayed numbers. Server and group selections support comma-separated
