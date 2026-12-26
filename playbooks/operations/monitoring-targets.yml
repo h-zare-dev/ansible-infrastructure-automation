@@ -1,13 +1,10 @@
 ---
-- name: Refresh Prometheus targets without contacting inventory servers
+- name: Refresh targets locally or on one configured Prometheus host
   hosts: localhost
-  connection: local
   gather_facts: false
   become: false
   vars:
     monitoring_discovery_strict: true
-    ansible_connection: local
-    ansible_become: false
   tasks:
     - name: Reconcile controller monitoring targets
       ansible.builtin.import_role:

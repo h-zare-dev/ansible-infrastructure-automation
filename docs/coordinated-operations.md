@@ -16,7 +16,7 @@ Review the plan, OS upgrade and possible reboot window first. Use --inventory-di
 
 The existing key-first Auto Bootstrap verifies fresh keys, classifies marked hosts and supports partial hardening resume. A missing key with password fallback disabled stops with PASSWORD_REQUIRED. Changed-key diagnostics stop with HOST_IDENTITY_CHANGED. Compare the console fingerprint before updating trust. An unreachable or ambiguous classification cannot proceed to Site. A second key login verifies the completion marker and privilege before Site. The final gate checks the exporter, running node container (set deploy_node_container to your Docker name filter) and forwarding executable as applicable. It never enables forwarding rules. Service checks do not prove external connectivity.
 
-For a confirmed provider-expired password, install pexpect in the controller interpreter used by localhost, pin the host from an independent fingerprint, and register its current credential in Vault. Use this flag only for an explicitly confirmed first login.
+For a confirmed provider-expired password, verify python3-pexpect in the controller system Python (/usr/bin/python3 by default, configurable via deploy_expiry_interpreter), pin the host from an independent fingerprint, and register its current credential in Vault. Use this flag only for an explicitly confirmed first login.
 
 ~~~bash
 python3 scripts/deploy.py deploy --limit node-01 --user ubuntu --expired --sudo-follows-login --execute

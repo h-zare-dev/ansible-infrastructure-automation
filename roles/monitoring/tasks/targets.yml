@@ -18,6 +18,11 @@
         refresh: "{{ monitoring_discovery_mode == 'api' }}"
       delegate_to: "{{ monitoring_discovery_delegate if monitoring_discovery_mode == 'delegated' else 'localhost' }}"
       become: "{{ monitoring_discovery_mode == 'delegated' and monitoring_discovery_become | bool }}"
+      vars:
+        ansible_connection: >-
+          {{ hostvars[monitoring_discovery_delegate].ansible_connection | default('ssh')
+             if monitoring_discovery_mode == 'delegated' else 'local' }}
+        ansible_become: "{{ monitoring_discovery_mode == 'delegated' and monitoring_discovery_become | bool }}"
       register: monitoring_publication
       ignore_unreachable: true
       no_log: true

@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -105,6 +106,19 @@ class Operations(unittest.TestCase):
         with self.assertRaisesRegex(deploy.Stop, 'ROTATION_REVIEW_REQUIRED'):
             self.op.execute(dict(vault_host_credentials={self.op.sid: {'pending_password': 'pending'}}))
         self.op.play.assert_called_once()
+
+    def test_failed_delegate_never_writes_locally(self):
+        inventory = self.directory / 'test.ini'
+        inventory.write_text('[all]\nremote ansible_host=demo.invalid ansible_connection=deliberately_unavailable\n')
+        path = self.directory / 'targets.json'
+        path.write_text('previous')
+        command = ['ansible-playbook', '-i', str(inventory), 'playbooks/operations/monitoring-targets.yml',
+                   '-e', 'monitoring_discovery_mode=delegated monitoring_discovery_delegate=remote',
+                   '-e', 'monitoring_targets_path=' + str(path)]
+        result = subprocess.run(command, cwd=ROOT, timeout=60, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('DISCOVERY_SYNC_RETRY', result.stdout)
+        self.assertEqual(path.read_text(), 'previous')
 
     def test_discovery(self):
         item = dict.fromkeys(noc.FIELDS, 'lab')
