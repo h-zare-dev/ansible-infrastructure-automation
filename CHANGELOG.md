@@ -39,6 +39,8 @@ milestones), including adaptive Optimize and Inventory Manager refinements.
 - Numbered multi-select bulk group membership; no manual group-name entry.
   Preserve SSH identities on address changes; confirmed Replace starts a new identity.
 
+- Removed the redundant terminal Help menu; the README is the complete
+  operator guide, including migration, activation, credentials and examples.
 - Simplified SSH menus: named login-key management (type and assignment
   counts, import, transactional rename, explicit local replacement, and
   protected removal) and automatic trust status with optional advanced

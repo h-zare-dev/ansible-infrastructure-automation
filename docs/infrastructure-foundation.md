@@ -74,20 +74,14 @@ The existing backup menus, age encryption, optional Telegram upload and timer re
 
 ## A2 · Interactive inventory and profiles
 
-From the repository root, using the existing controller environment:
-
-```bash
-python3 scripts/inventory_manager.py
-# Noninteractive local import and validation, never SSH:
-python3 scripts/inventory_manager.py import
-python3 scripts/inventory_manager.py validate
-# In the manager, select Activate after selecting monitoring-only records and optionally pinning managed hosts.
-export ANSIBLE_INVENTORY="$(python3 scripts/inventory_manager.py path)"
-ansible-inventory --graph
-ansible-playbook playbooks/operations/audit.yml --limit node-01
-```
-
-The manager uses the installed Ansible virtual environment when necessary. Explicit `-i inventory/hosts.managed.yml` is also supported after activation; do not use the shadow inventory to deploy. `path` returns the selected inventory and checks effective host identity settings. On a new shell repeat the export, or configure the operator's shell profile after migration. To roll back, select Classic and reset `ANSIBLE_INVENTORY` to `inventory/hosts.ini` (or unset it). Do not roll back to legacy SSH trust after a mismatch. The original INI remains frozen while managed inventory is in use. A manual INI change after import blocks management until reconciled; there is no silent overwrite. Keep one selected source. Normal `ansible-playbook` without a selection still uses the classic default; automatic mode switching is not introduced by this release.
+Start with the [Inventory Manager guide in README](../README.md#inventory-manager)
+for the complete operator workflow, migration, menu reference, activation and
+shell selection commands. This document describes the implementation and safety
+boundaries. The original INI remains frozen while managed inventory is in use.
+A manual INI change after import blocks management until reconciled; there is no
+silent overwrite. Keep one selected source. Normal `ansible-playbook` without a
+selection still uses the classic default; automatic mode switching is not
+introduced by this release. Do not roll back to legacy SSH trust after a mismatch.
 
 ### Terminal interface
 
@@ -108,7 +102,6 @@ required; narrow terminals use a stacked layout, and redirected streams or
 | 3 — Groups & profiles | Browse direct members and child groups, create provider/deployment/performance/maintenance/environment profiles, edit deployment suggestions, change membership in bulk. |
 | 4 — SSH & credentials | SSH Key Management lists registered key types and assignment counts, with Import/Rename/Replace/Remove. SSH Trust Management displays the automatic policy and provides optional Manual Verification (single or bulk). Authentication selection lives in Add/Edit Server. |
 | 5 — Import & migration | Import INI/CSV, validate YAML, explicitly activate it or select Classic. |
-| 6 — Help & commands | Migration sequence and copyable commands for the current inventory directory. |
 | 0 — Back / Exit | Return to the parent menu, or exit at the main menu. |
 
 Changes are previewed and explicitly confirmed with `[y/N]` (Enter or n cancels, y confirms); IDs are immutable except Replace.
@@ -207,7 +200,7 @@ To regenerate the Prometheus file-discovery targets without running site or SSH
 on any server, use the same selected inventory:
 
 ```bash
-export ANSIBLE_INVENTORY="$(python3 scripts/inventory_manager.py path)"
+# First select and verify the inventory as shown in the README.
 ansible-playbook playbooks/operations/monitoring-targets.yml
 ```
 
