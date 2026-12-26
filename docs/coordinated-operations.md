@@ -44,3 +44,7 @@ Only a proven change in this operation qualifies for automatic adaptive rollback
 ## A5 · Optional discovery
 
 See [discovery setup](discovery-v1.md). If Site reports DISCOVERY_SYNC_RETRY, retry just the discovery playbook. Add --annotations only when the independent worker is configured. A worker outage cannot block deploy. No bot or NOC access is required.
+
+## Installing collections
+
+The validation and controller installers use the same requirements.yml. Ansible Galaxy returned HTTP 503 during qualification. The three existing collection versions now resolve to immutable commits in their official GitHub repositories. The Docker collection's dependency community.library_inventory_filtering_v1 is also pinned (1.1.5). Allow Git HTTPS access to github.com/ansible-collections and extra space for Git checkouts. Run ansible-galaxy collection install -r requirements.yml and check ansible-galaxy collection list. Do not ignore a failed install.
