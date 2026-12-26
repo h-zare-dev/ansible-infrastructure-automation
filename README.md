@@ -719,6 +719,20 @@ It also generates Prometheus file-service-discovery targets dynamically from the
 
 This keeps monitoring discovery aligned with infrastructure state rather than requiring a second manually maintained server list.
 
+In managed YAML, independently administered servers can be registered as
+[monitoring-only records](docs/infrastructure-foundation.md#monitoring-only-servers).
+They remain in the Inventory Manager and Prometheus targets, but are never
+Ansible execution hosts and do not require SSH credentials or pins. Refresh the
+target file without SSH or remote provisioning:
+
+```bash
+export ANSIBLE_INVENTORY="$(python3 scripts/inventory_manager.py path)"
+ansible-playbook playbooks/operations/monitoring-targets.yml
+```
+
+Select managed YAML first and use your usual Vault option if necessary. The
+external server must already expose its exporter.
+
 ## Prometheus Target Path
 
 By default, the generated target file is stored on the controller at:

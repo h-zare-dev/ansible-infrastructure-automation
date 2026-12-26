@@ -60,6 +60,8 @@ PAGES = {
         ('3', 'Rename server', 'Keep its logical identity', 'yellow', '5'),
         ('4', 'Remove server', 'Remove inventory membership only', 'red', '6'),
         ('5', 'Replace server', 'New identity for a replacement machine', 'red', '15'),
+        ('6', 'Change management mode', 'Managed SSH or monitoring-only (no SSH)', 'yellow', 'management_mode'),
+        ('7', 'Add monitoring-only server', 'Register an existing exporter without managing the server', 'green', 'add_monitoring'),
     ],
     'Groups & profiles': [
         ('1', 'Browse groups', 'Direct members, child groups and metadata groups', 'cyan', 'groups'),
@@ -78,7 +80,7 @@ PAGES = {
         ('1', 'Import classic INI', 'Create a staged YAML inventory', 'green', '2'),
         ('2', 'Bulk CSV import', 'Add servers from non-secret CSV metadata', 'green', '12'),
         ('3', 'Validate managed YAML', 'Verify local inventory, effective variables and pins', 'cyan', 'validate'),
-        ('4', 'Activate managed YAML', 'Requires verified pins for every host', 'magenta', '9'),
+        ('4', 'Activate managed YAML', 'Requires verified pins for managed servers only', 'magenta', '9'),
         ('5', 'Switch to Classic', 'Select original INI; no files are deleted', 'yellow', '10'),
     ],
 }
@@ -238,10 +240,14 @@ def direct_groups(data, name):
 
 
 def trust_label(variables):
+    if variables.get('server_management') == 'monitoring_only':
+        return 'MONITORING ONLY'
     return 'PINNED' if variables.get('controller_host_key') and variables.get('controller_trust_mode') == 'pinned' else 'UNPINNED'
 
 
 def auth_label(v):
+    if v.get('server_management') == 'monitoring_only':
+        return 'Not used (monitoring only)'
     mode = v.get('controller_auth_mode')
     if mode == 'ssh_key':
         return 'SSH key: ' + v.get('controller_key_name', 'shared controller key')
@@ -257,7 +263,7 @@ def auth_label(v):
 def host_details(data, name):
     v = data['hosts'][name]
     return [('Server', name), ('Address', v.get('ansible_host', name)), ('SSH port', v.get('ansible_port', 22)),
-            ('SSH user', v.get('ansible_user', 'inherited / default')),
+            ('SSH user', 'Not used' if v.get('server_management') == 'monitoring_only' else v.get('ansible_user', 'inherited / default')),
             ('Authentication', auth_label(v)),
             ('Trust', trust_label(v)), ('Server ID', v.get('server_id', 'not assigned')),
             *[(label, v.get(key, 'not set')) for label, key in FIELDS],
@@ -422,7 +428,7 @@ def help_page(ui, directory, vault_file):
                ' --vault-password-file ' + shlex.quote(str(vault_file)))
     ui.heading('First-time migration')
     ui.note('1. Import classic INI (or use your existing staged YAML). 2. Review servers and groups. '
-            '3. Pin every host against a trusted provider fingerprint. 4. Validate and activate explicitly.', 'white')
+            '3. Mark monitoring-only servers; pin managed hosts against a trusted provider fingerprint. 4. Validate and activate explicitly.', 'white')
     ui.heading('Commands from the repository root')
     for example in (command + ' menu', command + ' validate', command + ' path',
                     'export ANSIBLE_INVENTORY="$(' + command + ' path)"',
@@ -433,5 +439,6 @@ def help_page(ui, directory, vault_file):
     ui.note('This manager operates on local inventory only; it never connects to managed servers. '
             'Activation changes the selection marker, not your shell environment. Use the export command '
             'in the correct inventory context before running playbooks. Classic is still supported. '
-            'Credentials stay in Vault; no provider servers are deleted.', 'white')
+            'Credentials stay in Vault; no provider servers are deleted. Monitoring-only records are not Ansible hosts; '
+            'run playbooks/operations/monitoring-targets.yml to update Prometheus targets on the controller.', 'white')
     ui.note('Full guide: docs/infrastructure-foundation.md')

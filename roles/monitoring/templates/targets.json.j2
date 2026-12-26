@@ -6,5 +6,9 @@
   {
     "targets": ["{{ hostvars[host]['ansible_host'] | default(host) }}:{{ monitoring_node_exporter_port }}"],
     "labels": { "instance": "{{ host | lower }}" }
+  }{% endfor %}{% for host, record in (controller_monitoring_only_hosts | default({}) | dictsort) %},
+  {
+    "targets": [{{ ((('[' ~ record.ansible_host ~ ']') if ':' in record.ansible_host else record.ansible_host) ~ ':' ~ monitoring_node_exporter_port) | to_json }}],
+    "labels": { "instance": {{ host | lower | to_json }} }
   }{% endfor %}
 ]
