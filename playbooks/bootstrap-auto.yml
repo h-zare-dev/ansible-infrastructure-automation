@@ -22,7 +22,9 @@
       failed_when: false
       ignore_unreachable: true
       check_mode: false
-      no_log: true
+      # The SSH plugin censors the registered error itself under no_log.
+      # Only the coordinated, password-free marker check needs the diagnostic.
+      no_log: "{{ deploy_target is not defined or deploy_target != inventory_hostname }}"
 
     - name: Parse key-only SSH probe response
       ansible.builtin.set_fact:
@@ -35,7 +37,9 @@
         msg: HOST_IDENTITY_CHANGED
       when:
         - deploy_target is defined
-        - bootstrap_auto_key_probe.msg | default('') | lower is search('host key verification failed|identification has changed|host key has changed')
+        - >-
+          (bootstrap_auto_key_probe.msg | default('') ~ ' ' ~ bootstrap_auto_key_probe.stderr | default(''))
+          | lower is search('host key verification failed|identification has changed|host key has changed')
 
     - name: Check hosts without working key-based access using initial password
       ansible.builtin.raw: "{{ bootstrap_probe_command }}"
