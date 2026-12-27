@@ -1,0 +1,21 @@
+---
+- name: Close previous SSH connection
+  ansible.builtin.meta: reset_connection
+
+- name: Check key-only login and effective root access
+  ansible.builtin.command: id -u
+  become: true
+  vars:
+    ansible_password: null
+    ansible_ssh_private_key_file: "{{ controller_login_private_key | default(ssh_security_public_key_path | regex_replace('\\.pub$', '')) }}"
+    ansible_ssh_extra_args: >-
+      -o ControlMaster=no -o ControlPath=none -o IdentitiesOnly=yes
+      -o BatchMode=yes -o PreferredAuthentications=publickey
+      -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no
+  register: ssh_security_key_probe
+  changed_when: false
+  no_log: true
+  failed_when: ssh_security_key_probe.rc != 0 or ssh_security_key_probe.stdout | trim != '0'
+
+- name: Close key verification connection
+  ansible.builtin.meta: reset_connection

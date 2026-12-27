@@ -293,17 +293,20 @@ def collect(seconds):
     for iface, counters in interfaces.items():
         for metric in ('rx_drops_delta', 'tx_drops_delta', 'rx_errors_delta', 'tx_errors_delta'):
             finding(iface + '_' + metric, counters[metric], 1, float('inf'), 'Check interface counter rates under similar traffic; distinguish virtual and physical links.')
-    services = {name: command('systemctl', 'is-active', name) for name in ('docker.service', 'node_exporter.service', 'pasarguard.service', 'haproxy.service', 'portfw-nft.service')}
+    services = {name: command('systemctl', 'is-active', name) for name in ('docker.service', 'prometheus-node-exporter.service', 'node_exporter.service', 'pasarguard.service', 'haproxy.service', 'portfw-nft.service')}
     # is-active exits nonzero for inactive; distinguish it from unavailable systemd.
     services = {name: status or command('systemctl', 'show', '--property=ActiveState', '--value', name) for name, status in services.items()}
     sysctl = {name: (read('/proc/sys/' + name.replace('.', '/')) or '').strip() or None for name in (
         'net.core.somaxconn', 'net.core.netdev_max_backlog', 'net.core.rmem_max', 'net.core.wmem_max', 'net.ipv4.tcp_rmem',
         'net.ipv4.tcp_wmem', 'net.ipv4.tcp_congestion_control', 'net.core.default_qdisc', 'net.ipv4.ip_forward')}
     coverage = collector_coverage()
-    docker_rows = command('docker', 'ps', '-a', '--format', '{{.Names}}\t{{.State}}') if services['docker.service'] == 'active' else None
+    docker_rows = command('docker', 'ps', '-a', '--format', '{{.Names}}\t{{.State}}\t{{.Image}}') if services['docker.service'] == 'active' else None
     containers = None if docker_rows is None else {}
     for row in (docker_rows or '').splitlines():
-        name, sep, state = row.partition('\t')
+        name, sep, details = row.partition('\t')
+        state, _, image = details.partition('\t')
+        if re.fullmatch(r'(?:docker\.io/)?pasarguard/node(?::[^/@]+)?(?:@[^/]+)?', image):
+            name = 'pasarguard'
         for kind in ('pasarguard', 'node-exporter', 'node_exporter', 'gluetun', 'pia'):
             if sep and kind in name.lower():
                 bucket = containers.setdefault(kind, {})

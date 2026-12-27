@@ -72,7 +72,9 @@ class Operation:
 
     def play(self, stage, playbook, proof=None, **extra):
         params = dict(deploy_target=self.name, deploy_user=self.user, **extra)
-        if stage not in ('deploy', 'rotate'):
+        if stage in ('deploy', 'preflight') and getattr(self.args, 'dns', None):
+            params['cloudflare_dns_mode'] = self.args.dns
+        if stage not in ('deploy', 'rotate', 'preflight'):
             params['ansible_user'] = self.user
             if self.args.user or self.args.provider_user:
                 params['ansible_become'] = self.user != 'root'
@@ -82,6 +84,10 @@ class Operation:
                    '--limit', self.name, '-e', json.dumps(params)]
         env = {k: v for k, v in os.environ.items() if not k.startswith('ANSIBLE_')}
         env['ANSIBLE_CONFIG'] = str(im.ROOT / 'ansible.cfg')
+        # Bound SSH transport retries without replaying a play or the password exchange.
+        if stage not in ('rotate', 'preflight'):
+            env['ANSIBLE_SSH_RETRIES'] = '2'
+            env['ANSIBLE_PIPELINING'] = 'True'
         self.receipt['stages'].append(dict(stage=stage, outcome='STARTED'))
         self.record()
         print(self.name, stage, flush=True)
@@ -96,7 +102,10 @@ class Operation:
         if result.returncode or (proof and proof not in output):
             if stage == 'apply' and 'ADAPTIVE_CHANGED_' + self.job in output:
                 raise Stop('APPLY_RECONNECT_REVIEW')
-            for marker in ('HOST_IDENTITY_CHANGED', 'ONBOARDING_INCOMPLETE', 'PASSWORD_REQUIRED'):
+            for marker in ('HOST_IDENTITY_CHANGED', 'ONBOARDING_INCOMPLETE', 'PASSWORD_REQUIRED',
+                           'DNS_PREFLIGHT_FAILED', 'NODE_CONFIG_REQUIRED', 'NODE_KEY_MISMATCH_MANUAL',
+                           'NODE_KEY_MISMATCH', 'NODE_CONFIG_INVALID', 'NODE_KEY_REQUIRED', 'NODE_NOT_FOUND',
+                           'NODE_NOT_READY', 'NODE_AMBIGUOUS', 'NODE_NAME_INVALID', 'NODE_CHECK_FAILED'):
                 if marker in output:
                     raise Stop(marker)
             raise Stop(stage.upper() + '_FAILED')
@@ -170,6 +179,8 @@ class Operation:
         creds = effective.get('vault_host_credentials', {}).get(self.sid, {})
         try:
             require(not creds.get('pending_password'), 'ROTATION_REVIEW_REQUIRED')
+            if self.args.action == 'deploy':
+                self.play('preflight', 'operations/deploy-preflight', 'PREFLIGHT_OK_' + self.sid)
             if self.args.expired:
                 self.rotate(creds, creds.get('password', effective.get('vault_ansible_password')))
             if self.args.action == 'deploy':
@@ -208,6 +219,7 @@ def run(args, manager):
     names = select(args.limit, hosts, effective)
     require(not args.expired or (args.action == 'deploy' and len(names) == 1), 'SINGLE_HOST_ROTATION_REQUIRED')
     require(not args.sudo_follows_login or args.expired, 'ROTATION_REQUIRED')
+    require(not getattr(args, 'dns', None) or args.action == 'deploy', 'INVALID_DNS_REQUEST')
     require(not args.tune or args.action == 'deploy', 'INVALID_TUNING_REQUEST')
     require(not args.user or len(names) == 1, 'SINGLE_HOST_OVERRIDE_REQUIRED')
     require(5 <= args.settle <= 600, 'INVALID_SETTLE')
@@ -233,6 +245,8 @@ def run(args, manager):
         if args.action == 'tune' or args.tune:
             profile = PROFILES.get(args.profile or host.get('performance_profile'))
             require(profile, 'APPROVED_PROFILE_REQUIRED')
+        if args.action == 'deploy':
+            print(name, 'DNS mode', args.dns or variables[name].get('cloudflare_dns_mode', 'required'))
         print(name, 'pool', host.get('server_pool', 'default'), 'user', user, 'provider hint', hint,
               'profile', profile or 'off', 'trust', host['controller_trust_mode'])
         operations.append(Operation(manager, args, name, host, user, profile, job))
@@ -251,6 +265,7 @@ def main():
     parser.add_argument('--inventory-dir', type=Path, default=im.ROOT / 'inventory')
     parser.add_argument('--vault-password-file', type=Path)
     parser.add_argument('--user')
+    parser.add_argument('--dns', choices=['required', 'optional', 'disabled'], help='Override DNS policy for this deployment only.')
     parser.add_argument('--profile', choices=sorted(PROFILES))
     parser.add_argument('--settle', type=int, default=30)
     for name in ('execute', 'provider-user', 'expired', 'sudo-follows-login', 'tune', 'annotations'):

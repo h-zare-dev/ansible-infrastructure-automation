@@ -1,0 +1,15 @@
+---
+- name: Check PasarGuard readiness
+  block:
+    - name: Inspect PasarGuard service
+      ansible.builtin.include_tasks: probe.yml
+  rescue:
+    - name: Stop if the node cannot be inspected
+      ansible.builtin.fail:
+        msg: "{{ pasarguard_result.code | default('NODE_CHECK_FAILED') }}"
+
+- name: Require healthy node and matching Vault key
+  ansible.builtin.assert:
+    that: pasarguard_result.code == 'NODE_OK'
+    fail_msg: "{{ pasarguard_result.code | default('NODE_CHECK_FAILED') }}"
+    quiet: true

@@ -25,6 +25,10 @@ backups, local or Telegram restore, setup, status and automatic scheduling.
 A fresh Ubuntu controller can be installed from the repository with
 `bash install.sh`. No remote provisioning is triggered by recovery.
 
+For an isolated development controller use `bash install.sh --development` and
+[enter its dedicated shell](docs/coordinated-operations.md#development-controller).
+Fresh development setup defaults to DNS disabled and private test credentials.
+
 ## Highlights
 
 - Secure first-time SSH bootstrap using credentials stored in Ansible Vault
@@ -86,10 +90,16 @@ ansible-infrastructure-automation/
 ├── playbooks/
 │   ├── bootstrap.yml
 │   ├── bootstrap-auto.yml
+│   ├── deploy.yml
 │   ├── site.yml
 │   ├── backup/                 # Seven public local backup playbooks
 │   ├── vars/
 │   └── operations/
+│       ├── audit.yml
+│       ├── deploy-preflight.yml
+│       ├── monitoring-targets.yml
+│       ├── reconcile-node-key.yml
+│       ├── verify-service.yml
 │       ├── optimize.yml
 │       ├── ping-control.yml
 │       ├── show-pasarguard-certificate.yml
@@ -107,6 +117,11 @@ ansible-infrastructure-automation/
 │   ├── controller_manager.py
 │   ├── controller_workflow.py
 │   ├── controller-aliases.yml
+│   ├── deploy.py
+│   ├── development.sh
+│   ├── inventory_manager.py
+│   ├── noc_bridge.py
+│   ├── rollout.py
 │   ├── install-controller.sh
 │   ├── extract-release-notes.py
 │   ├── full-release-qualification.sh
@@ -405,7 +420,7 @@ This supports both cases:
 
 `site.yml` is the primary desired-state configuration entry point. It has three logical plays with separate, single-responsibility roles:
 
-1. **All managed servers** — gathers facts once, then runs `ssh_security`, `controller_ssh_config`, `cloudflare_dns`, `hostname`, `dns_resolver`, `base_packages`, `speedtest_cli`, `floatip_manager`, and `monitoring` in that order. `floatip_manager` is conditional on Hetzner detection. Controller SSH shortcuts and monitoring targets are generated on the controller.
+1. **All managed servers** — gathers facts once, then runs `ssh_security`, `controller_ssh_config`, `cloudflare_dns`, `hostname`, `dns_resolver`, `base_packages`, `speedtest_cli`, `floatip_manager`, `monitoring`, `ping_control` and `iran_ip_block` in that order. `floatip_manager` is conditional on Hetzner detection. Controller SSH shortcuts and monitoring targets are generated on the controller.
 2. **`pasarguard_nodes`** — sets `gather_facts: false` and runs `docker`, `pasarguard`, and `pasarguard_watchdog`, followed by `abuse_firewall` only for hosts also in `abuse_protected`.
 3. **`port_forward_nodes`** — gathers facts and runs only `port_forward_manager` on group members. It installs the forwarding CLI and units without enabling or starting them or applying forwarding rules; existing service states are preserved.
 
@@ -1344,7 +1359,16 @@ The native `optimization` operation is also designed for idempotent normal runs 
 
 # Recommended New-Server Workflow
 
-For a newly provisioned password-only server:
+For Managed YAML, register the new host and review the plan first.
+The [coordinated workflow](docs/coordinated-operations.md) checks DNS before
+changing SSH, then runs Auto Bootstrap, Site and service verification.
+
+```bash
+python3 scripts/deploy.py deploy --limit NEW_SERVER
+python3 scripts/deploy.py deploy --limit NEW_SERVER --execute
+```
+
+For a Classic inventory on a newly provisioned password-only server:
 
 ```bash
 # 1. Add the server to inventory

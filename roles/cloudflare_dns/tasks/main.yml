@@ -1,5 +1,15 @@
 ---
+- name: Validate Cloudflare policy
+  ansible.builtin.assert:
+    that: cloudflare_dns_mode | default('required') in ['required', 'optional', 'disabled']
+    quiet: true
+  tags: [dns]
+
 - name: Ensure unique DNS A record in Cloudflare
+  when:
+    - cloudflare_dns_mode | default('required') != 'disabled'
+    - cloudflare_dns_mode | default('required') == 'required' or cf_api_token | default('') | trim | length > 0
+  no_log: true
   delegate_to: localhost
   become: false
   community.general.cloudflare_dns:

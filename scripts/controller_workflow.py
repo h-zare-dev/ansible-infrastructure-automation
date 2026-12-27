@@ -699,9 +699,23 @@ def production_or_lab(lab):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--lab")
+    parser.add_argument("--development", action="store_true")
     parser.add_argument("command", choices=["setup", "backup", "backup-local", "verify", "restore",
                                            "status", "list", "enable", "disable", "fresh"])
     args = parser.parse_args()
+    if args.development:
+        home = Path("/root/.ansible-controller-development")
+        if (os.geteuid() != 0 or args.lab or args.command != "fresh"
+                or CODE != Path("/root/ansible-project-development")
+                or Path.home() != home or home.is_symlink() or home.stat().st_mode & 0o077
+                or old.run_checked(["git", "-C", str(CODE), "branch", "--show-current"]).strip() != b"development"):
+            fail("Use the development installer for isolated fresh setup.")
+        for path in (CODE / "inventory", CODE / "inventory/group_vars", CODE / "inventory/group_vars/all",
+                     home / ".ssh", home / ".ansible"):
+            if path.is_symlink():
+                fail("Unsafe development controller directory.")
+        old.fresh(old.Paths(repository=CODE, home=home), vault_binary=old.executable("ansible-vault"), development=True)
+        return
     controller = production_or_lab(args.lab)
     request = json.load(sys.stdin) if args.command in ("setup", "verify", "restore") else {}
     if args.command == "setup":

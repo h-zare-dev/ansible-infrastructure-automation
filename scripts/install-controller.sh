@@ -1,11 +1,24 @@
 #!/usr/bin/env bash
-# Bootstrap the Production Ansible controller on a new Ubuntu installation.
+# Bootstrap an Ansible controller on a new Ubuntu installation.
 # NEVER run a playbook against remote inventory hosts from this installer.
 set -euo pipefail
 
 repository_url="https://github.com/h-zare-dev/ansible-infrastructure-automation.git"
 repository_dir="/root/ansible-project"
 venv="/opt/ansible-controller-venv"
+
+branch=main
+if [[ $# == 1 && $1 == --development ]]; then
+  branch=development
+  repository_dir=/root/ansible-project-development
+  venv=/opt/ansible-controller-development-venv
+elif [[ $# != 0 && ( $# != 1 || $1 != --production ) ]]; then
+  echo "Usage: bash install.sh [--production|--development]" >&2
+  exit 1
+elif [[ $# == 0 && "$(cd -- "$(dirname -- "$0")/.." && pwd -P)" == /root/ansible-project-development ]]; then
+  echo "Choose --development or --production explicitly from the development checkout." >&2
+  exit 1
+fi
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "ERROR: Run as root." >&2
@@ -22,13 +35,32 @@ if [[ "$ID" != "ubuntu" ]]; then
   exit 1
 fi
 
+if [[ "$branch" == development ]]; then
+  export HOME=/root/.ansible-controller-development
+  for path in "$HOME" "$HOME/bin" "$HOME/.ssh" "$HOME/.ansible" "$repository_dir" "$venv" \
+              "$repository_dir/inventory" "$repository_dir/inventory/hosts.ini" \
+              "$repository_dir/inventory/group_vars" "$repository_dir/inventory/group_vars/all" \
+              "$repository_dir/inventory/group_vars/all/vault.yml"; do
+    if [[ -L "$path" ]]; then echo "Refusing development symlink: $path" >&2; exit 1; fi
+  done
+  install -d -m 0700 "$HOME" "$HOME/bin"
+  # OpenSSH normally resolves the real login home even with a different HOME.
+  for client in ssh sftp scp; do
+    if [[ -L "$HOME/bin/$client" ]]; then echo "Refusing SSH wrapper symlink." >&2; exit 1; fi
+    printf '#!/bin/sh\nexec /usr/bin/%s -F /dev/null -o IdentitiesOnly=yes "$@"\n' "$client" > "$HOME/bin/$client"
+    chmod 0700 "$HOME/bin/$client"
+  done
+  for setting in "${!ANSIBLE_@}"; do unset "$setting"; done
+  unset SSH_AUTH_SOCK
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
   git python3 python3-venv python3-pip openssh-client age python3-pexpect ca-certificates
 
 if [[ ! -e "$repository_dir" ]]; then
-  git clone --branch main --single-branch "$repository_url" "$repository_dir"
+  git clone --branch "$branch" --single-branch "$repository_url" "$repository_dir"
 else
   if [[ ! -d "$repository_dir/.git" ]]; then
     echo "ERROR: Existing target directory is not a Git repository." >&2
@@ -39,15 +71,15 @@ else
     echo "ERROR: Unexpected origin remote; refusing to replace it." >&2
     exit 1
   fi
-  if [[ "$(git -C "$repository_dir" branch --show-current)" != "main" ]]; then
-    echo "ERROR: Production controller must be on branch main." >&2
+  if [[ "$(git -C "$repository_dir" branch --show-current)" != "$branch" ]]; then
+    echo "ERROR: Controller must be on branch $branch." >&2
     exit 1
   fi
   if [[ -n "$(git -C "$repository_dir" status --porcelain --untracked-files=normal)" ]]; then
     echo "ERROR: Local Git changes detected; review them before running installer." >&2
     exit 1
   fi
-  git -C "$repository_dir" pull --ff-only origin main
+  git -C "$repository_dir" pull --ff-only origin "$branch"
 fi
 
 if [[ ! -x "$venv/bin/python" ]]; then
@@ -55,6 +87,23 @@ if [[ ! -x "$venv/bin/python" ]]; then
 fi
 "$venv/bin/python" -m pip install --disable-pip-version-check "ansible-core==2.21.5"
 "$venv/bin/ansible-galaxy" collection install -r "$repository_dir/requirements.yml"
+
+if [[ "$branch" == development ]]; then
+  cd "$repository_dir"
+  echo "Development controller. Production profiles, backups and command links are unchanged."
+  echo "1) Fresh lab credentials and empty inventory"
+  echo "2) Verify existing lab credentials"
+  echo "3) Finish install/update without changing credentials"
+  read -r -p "Choose [1/2/3]: " choice
+  case "$choice" in
+    1) bash scripts/development.sh python3 scripts/controller_workflow.py --development fresh ;;
+    2) bash scripts/development.sh python3 scripts/controller_manager.py --repository "$repository_dir" --home "$HOME" repair ;;
+    3) ;;
+    *) echo "Invalid option." >&2; exit 1 ;;
+  esac
+  echo "Enter the isolated shell with bash /root/ansible-project-development/scripts/development.sh"
+  exit 0
+fi
 
 # Make the ordinary ansible-playbook command work in new login sessions.
 # Never overwrite an administrator-provided executable or existing link.

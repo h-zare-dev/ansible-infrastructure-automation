@@ -15,14 +15,10 @@
       changed_when: false
       when: "'port_forward_nodes' in group_names"
 
-    - name: Verify running node container
-      ansible.builtin.command:
-        argv: [docker, ps, --filter, "name={{ deploy_node_container | default('pasarguard') }}", --filter, status=running, --quiet]
-      register: deploy_container
-      retries: 5
-      delay: 3
-      until: deploy_container.rc == 0 and deploy_container.stdout | trim | length > 0
-      changed_when: false
+    - name: Verify the running PasarGuard node and API key
+      ansible.builtin.include_role:
+        name: pasarguard
+        tasks_from: verify
       when: "'pasarguard_nodes' in group_names"
 
     - name: Report confirmed service state

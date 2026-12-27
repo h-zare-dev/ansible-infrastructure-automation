@@ -1,0 +1,67 @@
+---
+- name: Validate coordinated deployment inputs before modifying a host
+  hosts: all
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Require an explicit deployment target and supported DNS policy
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all == [deploy_target | default('')]
+          - inventory_hostname == ansible_limit | default('')
+          - cloudflare_dns_mode | default('required') in ['required', 'optional', 'disabled']
+        fail_msg: INVALID_DEPLOY_INPUT
+
+    - name: Require a node credential and certificate suffix for node installation
+      when: "'pasarguard_nodes' in group_names"
+      block:
+        - name: Check node inputs privately
+          ansible.builtin.assert:
+            that:
+              - common_api_key | default('') | trim | length > 0
+              - common_api_key == common_api_key | trim
+              - common_api_key != 'CHANGE_ME'
+              - domain_suffix | default('') | trim | length > 0
+          no_log: true
+      rescue:
+        - name: Report missing node inputs
+          ansible.builtin.fail:
+            msg: NODE_CONFIG_REQUIRED
+
+    - name: Resolve the selected Cloudflare zone without writing DNS
+      when:
+        - cloudflare_dns_mode | default('required') != 'disabled'
+        - cloudflare_dns_mode | default('required') == 'required' or cf_api_token | default('') | trim | length > 0
+      delegate_to: localhost
+      become: false
+      block:
+        - name: Require zone and token privately
+          ansible.builtin.assert:
+            that:
+              - cf_api_token | default('') | trim | length > 0
+              - cf_api_token != 'CHANGE_ME'
+              - domain_suffix | default('') | trim | length > 0
+          no_log: true
+
+        - name: Confirm token visibility for this zone
+          ansible.builtin.uri:
+            url: "https://api.cloudflare.com/client/v4/zones?name={{ domain_suffix | urlencode }}"
+            headers:
+              Authorization: "Bearer {{ cf_api_token }}"
+            follow_redirects: none
+            use_netrc: false
+            timeout: 15
+          register: deploy_zone
+          no_log: true
+          failed_when: >-
+            deploy_zone.status != 200 or not deploy_zone.json.success or
+            deploy_zone.json.result | length != 1 or
+            deploy_zone.json.result[0].name | lower != domain_suffix | lower
+      rescue:
+        - name: Stop before SSH changes if DNS cannot be verified
+          ansible.builtin.fail:
+            msg: DNS_PREFLIGHT_FAILED
+
+    - name: Report verified deployment inputs
+      ansible.builtin.debug:
+        msg: "PREFLIGHT_OK_{{ server_id }}"

@@ -1,0 +1,13 @@
+---
+- name: Compare exact node identity and configured and active credentials
+  pasarguard_probe:
+    name: "{{ deploy_node_container | default('') }}"
+    repository: "{{ pasarguard_image_repository | default('pasarguard/node') }}"
+    expected: "{{ common_api_key | default('') }}"
+    env_path: "{{ pasarguard_env_path }}"
+  no_log: true
+  register: pasarguard_result
+  retries: 5
+  delay: 3
+  until: pasarguard_result.code | default('') not in ['NODE_NOT_READY', 'NODE_NOT_FOUND']
+  failed_when: false
