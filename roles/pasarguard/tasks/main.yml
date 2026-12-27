@@ -1,13 +1,14 @@
 ---
 - name: Install PasarGuard
   ansible.builtin.shell: >
-    bash -c "$(curl -sL {{ pasarguard_installer_url | quote }})" @
+    installer="$(curl -fsSL {{ pasarguard_installer_url | quote }})" && test -n "$installer" &&
+    bash -c "$installer" @
     -y install
     --override
     --install-service
     --use-rest
-    --api-key "{{ common_api_key }}"
-    --san-entries "{{ inventory_hostname | lower }}.{{ domain_suffix }}"
+    --api-key {{ common_api_key | default(undef(), true) | mandatory | quote }}
+    --san-entries {{ ((inventory_hostname | lower) ~ "." ~ domain_suffix) | quote }}
   args:
     executable: /bin/bash
     creates: "{{ pasarguard_binary_path }}"
@@ -28,3 +29,7 @@
     cmd: "{{ pasarguard_binary_path }} restart --no-logs"
   when:
     - pg_protocol.changed or pg_install.changed
+
+- name: Check standalone Site node credentials after installation
+  ansible.builtin.include_tasks: verify.yml
+  when: deploy_target is not defined and not ansible_check_mode

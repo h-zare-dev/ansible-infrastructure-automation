@@ -76,11 +76,11 @@ class Operations(unittest.TestCase):
     def test_receipt_requires_service_proof_and_redacts(self, run):
         for output, code in [(b'unreachable', 'DEPLOY_FAILED'), (b'HOST_IDENTITY_CHANGED', 'HOST_IDENTITY_CHANGED'),
                              (b'PASSWORD_REQUIRED', 'PASSWORD_REQUIRED')]:
-            run.return_value = SimpleNamespace(returncode=0, stdout=output + b' sensitive')
+            run.return_value = SimpleNamespace(returncode=0, stdout=('PREFLIGHT_OK_' + self.op.sid).encode() + b' ' + output + b' sensitive')
             with self.assertRaisesRegex(deploy.Stop, code):
                 self.op.execute({})
             self.assertNotIn('sensitive', (self.op.root / 'receipt.json').read_text())
-        run.return_value.stdout = ('SERVICE_VERIFIED_' + self.op.sid + ' DISCOVERY_SYNC_RETRY').encode()
+        run.return_value.stdout = ('PREFLIGHT_OK_' + self.op.sid + ' SERVICE_VERIFIED_' + self.op.sid + ' DISCOVERY_SYNC_RETRY').encode()
         self.op.execute({})
         self.assertEqual(self.op.receipt['outcome'], 'OK')
         self.assertEqual(self.op.receipt['discovery'], 'DISCOVERY_SYNC_RETRY')
@@ -106,6 +106,91 @@ class Operations(unittest.TestCase):
         self.assertIn('HOST_IDENTITY_CHANGED', result.stdout)
         self.assertNotIn(play['tasks'][-1]['name'], result.stdout)
         self.assertNotIn('fixture-only', result.stdout + result.stderr)
+
+    @patch('deploy.subprocess.run')
+    def test_preflight_precedes_rotation_and_keeps_dns_choice(self, run):
+        self.args.dns = 'disabled'
+        self.args.expired = True
+        self.op.rotate = Mock()
+        run.return_value = SimpleNamespace(returncode=2, stdout=b'DNS_PREFLIGHT_FAILED')
+        with self.assertRaisesRegex(deploy.Stop, 'DNS_PREFLIGHT_FAILED'):
+            self.op.execute({})
+        self.op.rotate.assert_not_called()
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(json.loads(run.call_args.args[0][-1])['cloudflare_dns_mode'], 'disabled')
+        self.assertNotIn('ANSIBLE_SSH_RETRIES', run.call_args.kwargs['env'])
+        self.args.expired = False
+        run.side_effect = [SimpleNamespace(returncode=0, stdout=('PREFLIGHT_OK_' + self.op.sid).encode()),
+                           SimpleNamespace(returncode=2, stdout=b'NODE_KEY_MISMATCH')]
+        with self.assertRaisesRegex(deploy.Stop, 'NODE_KEY_MISMATCH'):
+            self.op.execute({})
+        self.assertEqual(json.loads(run.call_args.args[0][-1])['cloudflare_dns_mode'], 'disabled')
+        self.assertEqual(run.call_args.kwargs['env']['ANSIBLE_SSH_RETRIES'], '2')
+
+    def test_dns_preflight_without_network(self):
+        inv = self.directory / 'lab.ini'
+        inv.write_text('[pasarguard_nodes]\nfixture ansible_connection=local server_id=fixture\n')
+        for mode, ok in [('disabled', True), ('optional', True), ('required', False), ('typo', False)]:
+            params = dict(deploy_target='fixture', common_api_key='example-private-value',
+                          domain_suffix='test.invalid', cloudflare_dns_mode=mode)
+            r = subprocess.run(['ansible-playbook', '-i', str(inv), 'playbooks/operations/deploy-preflight.yml',
+                                '--limit', 'fixture', '-e', json.dumps(params)], cwd=ROOT, timeout=60,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
+            self.assertEqual('PREFLIGHT_OK_fixture' in r.stdout, ok)
+            self.assertNotIn('example-private-value', r.stdout + r.stderr)
+
+    def test_node_identity_and_credential_drift(self):
+        sys.path.insert(0, str(ROOT / 'roles/pasarguard/library'))
+        self.addCleanup(sys.path.pop, 0)
+        import pasarguard_probe as probe
+        path = self.directory / '.env'
+        path.write_text('API_KEY= lab-value\n')
+        config = dict(Image='pasarguard/node:latest', Env=['API_KEY=lab-value'],
+                      Labels={'com.docker.compose.service': 'node',
+                              'com.docker.compose.project.working_dir': str(self.directory)})
+        item = dict(Name='/node', State=dict(Status='running'), Config=config)
+        def inspect(argv, **kwargs):
+            if argv[-1] != 'node':
+                return SimpleNamespace(returncode=1)
+            return SimpleNamespace(returncode=0, stdout=json.dumps([item]))
+        def check(name=''):
+            with patch.object(probe.subprocess, 'run', side_effect=inspect):
+                return probe.probe('lab-value', name, 'pasarguard/node', path)
+        self.assertEqual(check(), 'NODE_OK')
+        self.assertEqual(check('node'), 'NODE_OK')
+        for field, value, code in [('Name', '/node-exporter', 'NODE_NOT_FOUND'),
+                                   ('State', {'Status': 'paused'}, 'NODE_NOT_READY')]:
+            with patch.dict(item, {field: value}):
+                self.assertEqual(check(), code)
+        with patch.dict(config, Image='pasarguard/node-exporter:latest'):
+            self.assertEqual(check(), 'NODE_NOT_FOUND')
+        with patch.dict(config, Env=['API_KEY=stale']):
+            self.assertEqual(check(), 'NODE_KEY_MISMATCH')
+            with patch.dict(config, Labels={}):
+                self.assertEqual(check(), 'NODE_KEY_MISMATCH_MANUAL')
+        path.write_text('API_KEY=other\n')
+        self.assertEqual(check(), 'NODE_KEY_MISMATCH')
+        path.write_text('API_KEY=one\nAPI_KEY=two\n')
+        self.assertEqual(check(), 'NODE_CONFIG_INVALID')
+
+    def test_private_development_setup(self):
+        import controller_manager as ctl
+        paths = ctl.Paths(repository=self.directory / 'project', home=self.directory / 'home',
+                          work_dir=self.directory)
+        paths.repository.mkdir()
+        with patch('getpass.getpass', side_effect=['', '', '', 'lab-pass', 'lab-pass']), patch('builtins.input', side_effect=AssertionError):
+            ctl.fresh(paths, vault_binary='ansible-vault', development=True)
+        vault = paths.repository / 'inventory/group_vars/all/vault.yml'
+        self.assertTrue(vault.read_bytes().startswith(b'$ANSIBLE_VAULT;'))
+        data = json.loads(ctl.run_vault(paths, 'ansible-vault', 'view', str(vault)))
+        self.assertEqual(data['cloudflare_dns_mode'], 'disabled')
+        self.assertEqual(data['monitoring_discovery_mode'], 'off')
+        self.assertEqual(data['vault_domain_suffix'], 'test.invalid')
+        self.assertEqual(len(data['vault_common_api_key']), 36)
+        self.assertTrue(Path(data['vault_ssh_public_key_path']).is_relative_to(paths.home))
+        with self.assertRaises(ctl.BackupError):
+            ctl.fresh(paths, vault_binary='ansible-vault', development=True)
 
     def test_conntrack_sources(self):
         with patch.object(Path, 'read_text', return_value='drop insert_failed early_drop\n01 0a 02\n00 01 00'):

@@ -6,6 +6,12 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
+### Development qualification fixes
+
+- Check exact PasarGuard image, state and API key drift. Add separate single-node repair.
+- Preflight Cloudflare before coordinated deployment and support explicit DNS policies.
+- Isolate development installs and improve SSH transport resilience and Docker APT setup.
+
 ### Coordinated operations (v1.7–v1.9 milestones)
 
 - Add explicit deployment plans, verified completion, opt-in expired password handling, receipts and decommission previews.

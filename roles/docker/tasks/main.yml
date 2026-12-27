@@ -20,18 +20,41 @@
     group: root
     mode: "0644"
 
-- name: Add Docker repository
-  ansible.builtin.apt_repository:
-    repo: >-
+- name: Detect the previous one-line Docker repository
+  ansible.builtin.stat:
+    path: /etc/apt/sources.list.d/docker.list
+  register: docker_legacy_source
+
+- name: Keep the existing repository format on upgraded hosts
+  ansible.builtin.lineinfile:
+    path: /etc/apt/sources.list.d/docker.list
+    line: >-
       deb [arch={{ docker_architecture }} signed-by={{ docker_gpg_key_path }}]
       https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}
       {{ ansible_facts['distribution_release'] }} stable
-    state: present
-    filename: docker
+  when: docker_legacy_source.stat.exists
+  register: docker_legacy_update
+
+- name: Configure a deb822 Docker source on fresh hosts
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/docker.sources
+    mode: "0644"
+    owner: root
+    group: root
+    content: |
+      Types: deb
+      URIs: https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}
+      Suites: {{ ansible_facts['distribution_release'] }}
+      Components: stable
+      Architectures: {{ docker_architecture }}
+      Signed-By: {{ docker_gpg_key_path }}
+  when: not docker_legacy_source.stat.exists
+  register: docker_source_update
 
 - name: Install Docker Engine
   ansible.builtin.apt:
     name: "{{ docker_packages }}"
+    update_cache: "{{ docker_source_update.changed or docker_legacy_update.changed }}"
     state: present
 
 - name: Ensure Docker service is enabled and started

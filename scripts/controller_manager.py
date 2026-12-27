@@ -389,28 +389,32 @@ def require_not_initialized(paths):
         raise BackupError("Fresh install refused; existing files: " + ", ".join(found))
 
 
-def fresh(paths, *, vault_binary, ssh_keygen="ssh-keygen"):
+def fresh(paths, *, vault_binary, ssh_keygen="ssh-keygen", development=False):
     require_not_initialized(paths)
     executable(vault_binary)
     executable(ssh_keygen)
-    print("Fresh Production controller setup (no remote server commands).")
-    domain = input("Domain suffix (example.com): ").strip()
+    print("Fresh controller setup (no remote server commands).")
+    domain = "test.invalid" if development else input("Domain suffix (example.com): ").strip()
     if not domain or any(char.isspace() for char in domain):
         raise BackupError("A valid domain suffix is required")
     secrets = {
         "vault_ansible_password": getpass.getpass("Initial SSH password: "),
         "vault_ansible_become_pass": getpass.getpass("Initial sudo password: "),
-        "vault_cf_api_token": getpass.getpass("Cloudflare API token: "),
-        "vault_common_api_key": getpass.getpass("Common API key: "),
+        "vault_cf_api_token": "" if development else getpass.getpass("Cloudflare API token: "),
+        "vault_common_api_key": (getpass.getpass("Lab node API key (blank generates a UUID): ") or str(uuid.uuid4()))
+                                if development else getpass.getpass("Common API key: "),
         "vault_domain_suffix": domain,
         "vault_ssh_public_key_path": str(paths.home / ".ssh/ansible_ssh_key.pub"),
     }
-    if not secrets["vault_cf_api_token"] or not secrets["vault_common_api_key"]:
+    if development:
+        secrets.update(cloudflare_dns_mode="disabled", monitoring_discovery_mode="off",
+                       monitoring_targets_path=str(paths.home / "targets/targets.json"))
+    if (not development and not secrets["vault_cf_api_token"]) or not secrets["vault_common_api_key"]:
         raise BackupError("API token fields cannot be empty")
     vault_pass = getpass.getpass("NEW Ansible Vault password: ")
     if not vault_pass or vault_pass != getpass.getpass("Confirm Vault password: "):
         raise BackupError("Vault password mismatch or empty")
-    inventory_source = input(
+    inventory_source = "" if development else input(
         "Existing inventory file to import (empty to create a safe empty inventory): "
     ).strip()
     if inventory_source:

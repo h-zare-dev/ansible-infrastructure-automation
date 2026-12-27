@@ -1,0 +1,19 @@
+---
+- name: Explicitly align one managed PasarGuard node with Vault
+  hosts: pasarguard_nodes
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Require one exact alias and deliberate acknowledgement of interruption
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all == [inventory_hostname]
+          - ansible_limit | default('') == inventory_hostname
+          - controller_trust_mode | default('') in ['automatic', 'pinned']
+          - server_management | default('managed') != 'monitoring_only'
+          - ansible_check_mode or confirm_node_recreate | default('') == inventory_hostname
+
+    - name: Align the selected node with its configured key
+      ansible.builtin.include_role:
+        name: pasarguard
+        tasks_from: reconcile
