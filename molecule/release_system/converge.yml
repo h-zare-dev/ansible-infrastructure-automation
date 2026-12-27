@@ -53,6 +53,8 @@
     - role: port_forward_manager
     - role: monitoring
     - role: pasarguard
+      environment:
+        PATH: "/opt/ci-fixtures/pg-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     - role: pasarguard_watchdog
     - role: abuse_firewall
     - role: security_updates

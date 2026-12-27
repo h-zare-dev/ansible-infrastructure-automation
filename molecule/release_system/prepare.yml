@@ -156,17 +156,34 @@
         content: |
           #!/usr/bin/env bash
           set -euo pipefail
-          install -d -m 0755 /opt/pg-node /var/lib/pg-node/certs
+          while [[ $# -gt 0 && "$1" != "--api-key" ]]; do shift; done
+          [[ $# -ge 2 && -n "$2" ]] || exit 1
+          install -d -m 0755 /opt/pg-node /var/lib/pg-node/certs /opt/ci-fixtures/pg-bin
+          printf 'API_KEY= %s\n' "$2" > /opt/pg-node/.env
+          cat > /opt/ci-fixtures/pg-bin/docker <<'EOF'
+          #!/usr/bin/python3
+          import json
+          from pathlib import Path
+          import sys
+
+          if sys.argv[1:] != ["container", "inspect", "node"]:
+              sys.exit(1)
+          key = Path("/opt/ci-fixtures/pg-active-key").read_text().strip()
+          print(json.dumps([{"Name": "/node", "State": {"Status": "running"},
+                             "Config": {"Image": "pasarguard/node:latest", "Env": ["API_KEY=" + key]}}]))
+          EOF
+          chmod 0755 /opt/ci-fixtures/pg-bin/docker
           cat > /usr/local/bin/pg-node <<'EOF'
           #!/usr/bin/env bash
           set -euo pipefail
           if [[ "${1:-}" == "restart" ]]; then
+            sed -n 's/^API_KEY= *//p' /opt/pg-node/.env > /opt/ci-fixtures/pg-active-key
             printf '%s\n' restart >> /var/log/pg-node-ci-restarts.log
           fi
           exit 0
           EOF
           chmod 0755 /usr/local/bin/pg-node
-          printf '%s\n' 'SERVICE_PROTOCOL="grpc"' > /opt/pg-node/.env
+          printf '%s\n' 'SERVICE_PROTOCOL="grpc"' >> /opt/pg-node/.env
           printf '%s\n' 'ci-certificate' > /var/lib/pg-node/certs/ssl_cert.pem
 
     - name: Install abuse IP list fixture
