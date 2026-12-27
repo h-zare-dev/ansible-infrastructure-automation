@@ -1,6 +1,8 @@
 ---
 - name: Configure managed servers
   hosts: all
+  vars_files:
+    - vars/steady-ssh.yml
   become: true
   gather_facts: true
   roles:
@@ -18,6 +20,8 @@
 
 - name: Configure PasarGuard nodes
   hosts: pasarguard_nodes
+  vars_files:
+    - vars/steady-ssh.yml
   become: true
   gather_facts: false
   roles:
@@ -29,6 +33,8 @@
 
 - name: Install Port Forward Manager on forwarding hosts
   hosts: port_forward_nodes
+  vars_files:
+    - vars/steady-ssh.yml
   become: true
   gather_facts: true
   roles:

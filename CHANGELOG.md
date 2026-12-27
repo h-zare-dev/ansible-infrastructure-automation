@@ -8,6 +8,12 @@ The project follows Semantic Versioning for published releases.
 
 ### Development qualification fixes
 
+- Scope SSH pipelining and bounded transport retries to direct Site and Optimize plays.
+- Validate managed metadata, normalized endpoints and new profile assignments.
+- Verify Compose project ownership before key repair and restore prior state on failure when safe.
+- Block coordinated tuning on sparse samples or idle traffic and report RTT trends.
+- Reuse verified development collections and refresh changed pins or damaged installs.
+
 - Check exact PasarGuard image, state and API key drift. Add separate single-node repair.
 - Preflight Cloudflare before coordinated deployment and support explicit DNS policies.
 - Isolate development installs and improve SSH transport resilience and Docker APT setup.

@@ -71,10 +71,19 @@ ansible-playbook playbooks/operations/reconcile-node-key.yml --limit node-01 -e 
 ~~~
 
 Update the matching panel entry privately and verify authenticated service.
-Manual layouts, ambiguous containers or incomplete configuration require review.
-If recreation fails the file may already contain the new value. Review before retry.
-Coordinated SSH uses pipelining and up to two transport retries, preserving
-fresh host identity probes. No entire play or forced password exchange is retried.
+For service `node`, custom Compose project names are read from Docker labels.
+The working directory, single docker-compose.yml and container ID must agree
+with the selected project, including during preview. Manual layouts and
+multi-file overrides require review. The previous .env stays in memory during
+the operation. A failed recreation or verification triggers an attempt to restore
+the file and check the prior service. NODE_KEY_ROLLED_BACK still fails the play.
+On NODE_RECOVERY_REVIEW_REQUIRED, interruption or loss of contact, inspect the
+file and running service privately before retrying. Avoid concurrent edits.
+
+Direct Site and Optimize share pipelining and two SSH transport retries with
+the coordinated path. This policy leaves the inventory trust settings, initial
+Bootstrap and forced password exchange alone. If resets persist, correlate SSH
+server logs with the failed stage before changing rate limits.
 
 ## A4 · Watch and tune
 
@@ -87,7 +96,16 @@ python3 scripts/deploy.py deploy --limit node-01 --tune --profile forwarding --e
 
 Watch checks services and records diagnostics. When the kernel omits /proc/net/stat/nf_conntrack, Audit tries the read-only conntrack -S counters. If neither source is installed, Audit keeps UNKNOWN for the three event counters. Watch reports LIMITED coverage and can complete only if the capacity check and all other findings pass. Failed reads, resets, missing capacity and unrelated unknowns still require review. It has no restart action. Existing independently configured watchdogs remain separate. The first alias is the canary. Remaining hosts run singly, alternating server_pool where possible. Any host failure stops the sequence. Use a single canary invocation for a longer manual soak before the remainder. For tuning, review the independent Optimize report and choose one explicit workload or one unambiguous performance_profile. balanced maps to general, tcp_endpoint to pasarguard_node, forwarding to port_forward and tunnel to gre_tunnel. Use standalone Optimize for specialized profiles.
 
-The controller collects 10-second samples and waits 30 seconds by default after apply (--settle 5–600). The comparison requires active traffic, connection tracking, socket RTT, default route and qdisc data. Socket RTT is a local sample across established connections. Process open-file limits and up to 64 container starts are diagnostic. A critical baseline blocks tuning. A route or container-start change, incomplete sample, duration drift over 10%, throughput or packet-rate drift over 25%, increased drops, CPU, memory or conntrack up over 10 percentage points, retransmissions up over 1 per 100 segments, or RTT above 1.5 times baseline plus 5 ms stops progression.
+The controller collects 10-second samples and waits 30 seconds by default after apply (--settle 5–600). Each sample needs at least 10 established TCP RTT observations, 1,000,000 combined
+bits/s and 100 combined packets/s across default-route interfaces. These floors
+screen out idle hosts. Operators still need stable, representative load.
+INSUFFICIENT_SAMPLES or INSUFFICIENT_TRAFFIC stops a weak baseline before apply.
+A valid baseline records BASELINE_READY. Loss of evidence after a proven change
+triggers rollback. For comparable healthy windows, rtt_trend reports IMPROVED
+when baseline RTT exceeds 1.5 times the new RTT plus 5 ms, otherwise STABLE.
+This indicator alone cannot establish throughput improvement.
+
+The comparison requires active traffic, connection tracking, socket RTT, default route and qdisc data. Socket RTT is a local sample across established connections. Process open-file limits and up to 64 container starts are diagnostic. A critical baseline blocks tuning. A route or container-start change, incomplete sample, duration drift over 10%, throughput or packet-rate drift over 25%, increased drops, CPU, memory or conntrack up over 10 percentage points, retransmissions up over 1 per 100 segments, or RTT above 1.5 times baseline plus 5 ms stops progression.
 
 Only a proven change in this operation qualifies for automatic adaptive rollback. The module checks transaction ownership, file drift, memory and conntrack safety, then verifies persisted and live restoration. Service and audit checks run again. A rollback still stops the rollout. Loss of contact, ambiguous apply or an unsafe rollback needs manual inspection. Never assume a disconnected server recovered. Rollback covers adaptive settings only. Validate reboot persistence and real workload behavior on disposable hosts before fleet adoption.
 
@@ -98,3 +116,10 @@ See [discovery setup](discovery-v1.md). If Site reports DISCOVERY_SYNC_RETRY, re
 ## Installing collections
 
 The validation and controller installers use the same requirements.yml. Ansible Galaxy returned HTTP 503 during qualification. The three existing collection versions now resolve to immutable commits in their official GitHub repositories. The Docker collection's dependency community.library_inventory_filtering_v1 is also pinned (1.1.5). Allow Git HTTPS access to github.com/ansible-collections and extra space for Git checkouts. Run ansible-galaxy collection install -r requirements.yml and check ansible-galaxy collection list. Do not ignore a failed install.
+
+Development uses a private collection cache. The first run with this installer
+refreshes the four pinned Git collections and records their manifests. Subsequent
+runs check the Git pins, manifests, file indexes and payload checksums locally.
+Only missing, damaged or changed collections are requested again. Keep the full
+dependency set pinned in requirements.yml. A failed refresh stops the installer.
+Production installation keeps its existing Galaxy workflow.

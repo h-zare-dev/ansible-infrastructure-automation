@@ -60,6 +60,24 @@ class InventoryTests(unittest.TestCase):
         self.manager.import_ini()
         self.candidate = self.manager.load()
 
+    def test_validate_rejects_invalid_metadata_before_persistence(self):
+        before = self.manager.managed.read_bytes()
+        for field, value in [('server_country', '99'), ('server_country', 99), ('server_country', 'ZZ'),
+                             ('ansible_port', 22.5), ('ansible_host', '999.9.9.9'),
+                             ('ansible_host', 'bad..name'), ('server_pool', ['pool'])]:
+            with self.subTest(field=field, value=value), self.assertRaises(old.BackupError):
+                data = copy.deepcopy(self.candidate)
+                data['hosts']['node-01'][field] = value
+                im.validate(data)
+        for key in im.PROFILE_FIELDS:
+            with self.subTest(key=key), self.assertRaisesRegex(old.BackupError, 'profile'):
+                data = copy.deepcopy(self.candidate)
+                data['hosts']['node-01'][key] = 'unregistered'
+                self.manager.commit(data, im.digest(before))
+        self.assertEqual(self.manager.managed.read_bytes(), before)
+        self.candidate['hosts']['node-01']['server_country'] = 'de'
+        im.validate(self.candidate)
+
     def test_import_preserves_users_groups_and_legacy_source(self):
         data = self.candidate
         self.assertEqual(len(data['hosts']), 4)

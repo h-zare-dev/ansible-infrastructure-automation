@@ -86,7 +86,11 @@ if [[ ! -x "$venv/bin/python" ]]; then
   python3 -m venv "$venv"
 fi
 "$venv/bin/python" -m pip install --disable-pip-version-check "ansible-core==2.21.5"
-"$venv/bin/ansible-galaxy" collection install -r "$repository_dir/requirements.yml"
+if [[ "$branch" == development ]]; then
+  "$venv/bin/python" "$repository_dir/scripts/controller_collections.py" "$venv/bin/ansible-galaxy"
+else
+  "$venv/bin/ansible-galaxy" collection install -r "$repository_dir/requirements.yml"
+fi
 
 if [[ "$branch" == development ]]; then
   cd "$repository_dir"

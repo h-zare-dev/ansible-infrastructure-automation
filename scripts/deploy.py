@@ -13,7 +13,7 @@ import time
 import uuid
 
 import inventory_manager as im
-from rollout import PROFILES, compare, evidence, waves
+from rollout import PROFILES, InsufficientEvidence, compare, evidence, waves
 
 
 class Stop(Exception):
@@ -150,9 +150,13 @@ class Operation:
         self.verify('baseline_service')
         before = self.audit('before')
         try:
-            evidence(before)
+            baseline = evidence(before)
+        except InsufficientEvidence as error:
+            self.receipt['baseline'] = str(error)
+            raise Stop(str(error)) from None
         except (KeyError, TypeError, ValueError, ArithmeticError):
             raise Stop('BASELINE_INCOMPLETE') from None
+        self.receipt['baseline'] = 'BASELINE_READY'
         self.optimize('report')
         output = self.optimize('apply')
         changed = 'ADAPTIVE_CHANGED_' + self.job in output
@@ -160,9 +164,13 @@ class Operation:
         try:
             time.sleep(self.args.settle)
             self.verify('post_service')
-            decision = compare(before, self.audit('after'))
+            after = self.audit('after')
+            decision = compare(before, after)
             self.receipt['comparison'] = decision
             require(decision == 'OK', decision)
+            # Describe only the sampled RTT. This is not a throughput benchmark.
+            improved = baseline['rtt'] > after['runtime']['median_tcp_rtt_ms'] * 1.5 + 5
+            self.receipt['rtt_trend'] = 'IMPROVED' if improved else 'STABLE'
         except Stop as problem:
             if not changed:
                 raise

@@ -1,34 +1,23 @@
 ---
-- name: Inspect current node before changing credentials
-  ansible.builtin.include_tasks: probe.yml
-
-- name: Allow only an identified Compose node and a UUID key
+- name: Require a valid target key before reconciliation
   ansible.builtin.assert:
     that:
-      - pasarguard_result.code in ['NODE_OK', 'NODE_KEY_MISMATCH']
       - common_api_key is match('^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$')
     quiet: true
   no_log: true
 
-- name: Reconcile only an explicitly selected node with a mismatched key
-  when: pasarguard_result.code == 'NODE_KEY_MISMATCH'
-  block:
-    - name: Update the existing credential privately
-      ansible.builtin.lineinfile:
-        path: "{{ pasarguard_env_path }}"
-        regexp: '^[ \t]*API_KEY[ \t]*='
-        line: "API_KEY={{ common_api_key }}"
-        mode: "0600"
-      diff: false
-      no_log: true
+- name: Check Compose ownership and reconcile only the selected node
+  pasarguard_probe:
+    name: "{{ deploy_node_container | default('') }}"
+    repository: "{{ pasarguard_image_repository | default('pasarguard/node') }}"
+    expected: "{{ common_api_key }}"
+    env_path: "{{ pasarguard_env_path }}"
+    reconcile: true
+  register: pasarguard_reconcile
+  no_log: true
 
-    - name: Recreate only the node to reload its environment
-      ansible.builtin.command:
-        argv: [docker, compose, -f, docker-compose.yml, up, -d, --no-deps, --force-recreate, node]
-        chdir: "{{ pasarguard_env_path | dirname }}"
-      changed_when: true
-      no_log: true
-
-- name: Confirm the active node loaded the requested key
-  ansible.builtin.include_tasks: verify.yml
-  when: not ansible_check_mode
+- name: Require verified reconciliation or a safe preview
+  ansible.builtin.assert:
+    that: pasarguard_reconcile.code == 'NODE_OK' or (ansible_check_mode and pasarguard_reconcile.code == 'NODE_RECREATE_REQUIRED')
+    fail_msg: "{{ pasarguard_reconcile.code }}"
+    quiet: true
