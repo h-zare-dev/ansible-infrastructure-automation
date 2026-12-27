@@ -1,0 +1,4 @@
+---
+# Only Site and Optimize. Keep initial authentication and rotation out of this policy.
+ansible_ssh_retries: 2
+ansible_ssh_pipelining: true

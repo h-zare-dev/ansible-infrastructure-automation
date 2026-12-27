@@ -1,6 +1,8 @@
 ---
 - name: Run network host performance tuning
   hosts: "{{ optimize_hosts | default('common') }}"
+  vars_files:
+    - ../vars/steady-ssh.yml
   become: true
   gather_facts: true
   roles:

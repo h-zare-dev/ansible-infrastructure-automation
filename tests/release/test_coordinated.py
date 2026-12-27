@@ -24,10 +24,10 @@ import rollout
 
 def sample():
     return dict(status='OK', sample_seconds=10, cpu=dict(busy_pct=5), memory=dict(used_pct=30),
-                runtime=dict(container_started_at=[], median_tcp_rtt_ms=6),
+                runtime=dict(container_started_at=[], median_tcp_rtt_ms=6, tcp_rtt_samples=20),
                 conntrack=dict(used_pct=22), softnet_deltas=dict(dropped=0),
                 tcp_deltas=dict(retransmits_per_100_out_segments=1), default_route_interfaces=['eth0'],
-                interfaces=dict(eth0=dict(rx_bps=123, tx_bps=789, rx_pps=3, tx_pps=4, tx_drops_delta=0,
+                interfaces=dict(eth0=dict(rx_bps=500000, tx_bps=800000, rx_pps=60, tx_pps=90, tx_drops_delta=0,
                                           rx_drops_delta=0, qdisc=[dict(drops_total=0)])))
 
 
@@ -48,6 +48,49 @@ class Operations(unittest.TestCase):
         for value in ('*', '', 'all', 'one,two,', 'one,one', 'one:two', 'one', 'monitor-only'):
             with self.assertRaises(deploy.Stop):
                 deploy.select(value, hosts, {'one'})
+
+    def test_direct_plays_use_scoped_transport_policy(self):
+        for relative in ('site.yml', 'operations/optimize.yml'):
+            playbook = ROOT / 'playbooks' / relative
+            for play in yaml.safe_load(playbook.read_text()):
+                policy = yaml.safe_load((playbook.parent / play['vars_files'][0]).read_text())
+                self.assertEqual(policy, dict(ansible_ssh_retries=2, ansible_ssh_pipelining=True))
+        self.assertNotIn('steady-ssh', (ROOT / 'playbooks/bootstrap-auto.yml').read_text())
+
+    @patch('deploy.time.sleep')
+    def test_tune_refuses_idle_canary_and_rolls_back_lost_evidence(self, sleep):
+        self.op.verify = Mock()
+        for kind in ('INSUFFICIENT_SAMPLES', 'INSUFFICIENT_TRAFFIC'):
+            weak = sample()
+            if kind == 'INSUFFICIENT_SAMPLES':
+                weak['runtime']['tcp_rtt_samples'] = 3
+            else:
+                weak['interfaces']['eth0'].update(rx_bps=400, tx_bps=500)
+            self.op.audit = Mock(return_value=weak)
+            self.op.optimize = Mock(return_value='ADAPTIVE_CHANGED_' + self.op.job)
+            with self.assertRaisesRegex(deploy.Stop, kind):
+                self.op.tune()
+            self.op.optimize.assert_not_called()
+            self.op.audit = Mock(side_effect=[sample(), weak, sample()])
+            with self.assertRaisesRegex(deploy.Stop, 'ROLLED_BACK'):
+                self.op.tune()
+            self.assertEqual(self.op.receipt['comparison'], kind)
+            self.assertEqual([x.args[0] for x in self.op.optimize.call_args_list], ['report', 'apply', 'rollback'])
+
+    @patch('deploy.time.sleep')
+    def test_tune_success_and_recovery_review(self, sleep):
+        self.op.verify = Mock()
+        self.op.optimize = Mock(return_value='ADAPTIVE_CHANGED_' + self.op.job)
+        slow = sample()
+        slow['runtime']['median_tcp_rtt_ms'] = 60
+        for before, trend in [(slow, 'IMPROVED'), (sample(), 'STABLE')]:
+            self.op.audit = Mock(side_effect=[before, sample()])
+            self.op.tune()
+            self.assertEqual(self.op.receipt['baseline'], 'BASELINE_READY')
+            self.assertEqual(self.op.receipt['rtt_trend'], trend)
+        self.op.audit = Mock(side_effect=[sample(), slow, slow])
+        with self.assertRaisesRegex(deploy.Stop, 'RECOVERY_REVIEW_REQUIRED'):
+            self.op.tune()
 
     def test_change_detection(self):
         old = sample()
@@ -173,6 +216,96 @@ class Operations(unittest.TestCase):
         self.assertEqual(check(), 'NODE_KEY_MISMATCH')
         path.write_text('API_KEY=one\nAPI_KEY=two\n')
         self.assertEqual(check(), 'NODE_CONFIG_INVALID')
+
+    def test_compose_project_preview_recreate_rollback_and_replay(self):
+        sys.path.insert(0, str(ROOT / 'roles/pasarguard/library'))
+        self.addCleanup(sys.path.pop, 0)
+        import pasarguard_probe as probe
+        path = self.directory / '.env'
+        previous = b'OTHER=unchanged\nAPI_KEY=old\n'
+        path.write_bytes(previous)
+        config = self.directory / 'docker-compose.yml'
+        config.touch()
+        key = 'abcd1234-' + '1234-' * 3 + 'a' * 12
+        params = dict(name='node', expected=key, repository='pasarguard/node', env_path=path)
+        labels = {'com.docker.compose.service': 'node', 'com.docker.compose.project': 'lab-custom',
+                  'com.docker.compose.project.working_dir': str(self.directory),
+                  'com.docker.compose.project.config_files': str(config)}
+        state = dict(active='old', selected='a'*64, fail=False)
+        updates = []
+
+        def docker(argv, **kwargs):
+            if argv[1] == 'container':
+                item = dict(Id='a'*64, Name='/node', State=dict(Status='running'),
+                            Config=dict(Image='pasarguard/node', Env=['API_KEY=' + state['active']], Labels=labels))
+                return SimpleNamespace(returncode=0, stdout=json.dumps([item]))
+            self.assertEqual(argv[:6], ['docker', 'compose', '-p', 'lab-custom', '-f', 'docker-compose.yml'])
+            self.assertNotIn(key, argv)
+            self.assertNotIn('API_KEY', kwargs['env'])
+            if argv[6] == 'ps':
+                return SimpleNamespace(stdout=state['selected'].encode())
+            self.assertEqual(argv[6:], ['up', '-d', '--no-deps', '--force-recreate', 'node'])
+            state['active'] = path.read_text().split('API_KEY=')[1].strip()
+            updates.append(state['active'])
+            if state['fail'] and state['active'] == key:
+                raise subprocess.CalledProcessError(1, argv)
+            return SimpleNamespace(stdout=b'')
+
+        with patch.object(probe.subprocess, 'run', side_effect=docker):
+            self.assertEqual(probe.reconcile(params, True), ('NODE_RECREATE_REQUIRED', True))
+            with patch.dict(labels, {'com.docker.compose.project': '--bad'}):
+                self.assertEqual(probe.reconcile(params, False), ('NODE_KEY_MISMATCH_MANUAL', False))
+            with patch.dict(state, selected='b'*64):
+                self.assertEqual(probe.reconcile(params, False), ('NODE_PROJECT_MISMATCH', False))
+            self.assertEqual(path.read_bytes(), previous)
+            self.assertFalse(updates)
+            state['fail'] = True
+            self.assertEqual(probe.reconcile(params, False), ('NODE_KEY_ROLLED_BACK', True))
+            self.assertEqual(path.read_bytes(), previous)
+            self.assertEqual(state['active'], 'old')
+            state['fail'] = False
+            self.assertEqual(probe.reconcile(params, False), ('NODE_OK', True))
+            self.assertEqual(probe.reconcile(params, False), ('NODE_OK', False))
+            self.assertEqual(updates, [key, 'old', key])
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertTrue(path.read_text().startswith('OTHER=unchanged\n'))
+
+    def test_development_collection_cache_detects_changed_pin_and_damage(self):
+        import controller_collections as cc
+        root = self.directory / 'collections'
+        request = self.directory / 'requirements.yml'
+        pins = yaml.safe_load((ROOT / 'requirements.yml').read_bytes())['collections']
+        request.write_text(yaml.safe_dump(dict(collections=pins)))
+        installed = []
+
+        def fake_install(argv, **kwargs):
+            batch = yaml.safe_load(Path(argv[-1]).read_bytes())['collections']
+            installed.append(batch)
+            for spec in batch:
+                name = Path(spec['name']).stem
+                if name == 'community.library_inventory_filtering':
+                    name += '_v1'
+                folder = root / 'ansible_collections' / Path(*name.split('.'))
+                folder.mkdir(parents=True, exist_ok=True)
+                payload = folder / 'example.py'
+                payload.write_text('fixture')
+                files = folder / 'FILES.json'
+                files.write_text(json.dumps(dict(files=[dict(name=payload.name, ftype='file',
+                                                             chksum_sha256=cc.digest(payload))])))
+                (folder / 'MANIFEST.json').write_text(json.dumps(dict(file_manifest_file=dict(chksum_sha256=cc.digest(files)))))
+
+        with patch.object(cc.subprocess, 'run', side_effect=fake_install):
+            cc.ensure(request, root, 'fixture')
+            cc.ensure(request, root, 'fixture')
+            self.assertEqual(installed, [pins])
+            (root / 'ansible_collections/community/docker/example.py').unlink()
+            cc.ensure(request, root, 'fixture')
+            self.assertEqual(installed[-1], [pins[-1]])
+            pins[0]['version'] = 'f' * 40
+            request.write_text(yaml.safe_dump(dict(collections=pins)))
+            cc.ensure(request, root, 'fixture')
+            self.assertEqual(installed[-1], [pins[0]])
+            self.assertEqual(len(installed), 3)
 
     def test_private_development_setup(self):
         import controller_manager as ctl

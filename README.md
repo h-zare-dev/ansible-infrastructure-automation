@@ -28,6 +28,8 @@ A fresh Ubuntu controller can be installed from the repository with
 For an isolated development controller use `bash install.sh --development` and
 [enter its dedicated shell](docs/coordinated-operations.md#development-controller).
 Fresh development setup defaults to DNS disabled and private test credentials.
+After the first verified install, updates reuse intact pinned collections.
+See [collection verification](docs/coordinated-operations.md#installing-collections).
 
 ## Highlights
 
@@ -1076,6 +1078,11 @@ Follow the numbered selections at each step:
 | Pool | Optional logical traffic/capacity cluster, e.g. `pool-1`. |
 | Hardware | Optional description, e.g. `8 cores / 16 GB`. |
 
+Managed inventory checks ISO country codes (when present), address syntax,
+port range and normalized endpoint uniqueness before saving. Register custom
+profiles before assigning them. Existing free-form maintenance and environment
+labels can stay unchanged. A validation error leaves the saved file untouched.
+
 Edit IP and Rename preserve the stable server ID. Use **Replace server** for a
 rebuilt or genuinely replaced machine; this starts a new logical identity and
 requires reviewing credentials and trust. Use **Remove server** to remove its
@@ -1440,6 +1447,9 @@ This project demonstrates hands-on experience with:
 # Roadmap
 
 The Infrastructure Foundation milestones A0–A2 are consolidated in v1.6.0.
+Coordinated Tune requires at least 10 TCP RTT observations, 1 Mbps and 100 packets/s.
+An idle host stops before applying settings. Use representative test traffic.
+
 A3–A5 are available together for development qualification. See [usage and safety limits](docs/coordinated-operations.md).
 
 | Version | Phase | Status |

@@ -140,7 +140,7 @@ def form_name(value, data):
 
 def form_address(value):
     # A dotted all-numeric value that failed IP parsing is not a DNS hostname.
-    # Retain the existing permissive backend parser for legacy imports.
+    require(isinstance(value, str), 'Expected a text IP or DNS address.')
     require(bool(value) and value.isprintable() and not any(c.isspace() for c in value), 'Invalid IP or DNS address.')
     try:
         ipaddress.ip_address(value)
@@ -166,6 +166,7 @@ def form_port(value):
 
 
 def form_country(value):
+    require(isinstance(value, str), 'Invalid country. Expected a two-letter code.')
     country = value.upper()
     require(not value or (bool(re.fullmatch(r'[A-Za-z]{2}', value)) and country in COUNTRY_CODES),
             'Invalid country. Use a valid ISO 3166-1 alpha-2 code (DE, FR, IR, GB, US), not a telephone code.')
@@ -264,7 +265,28 @@ def parse_inventory(path):
     return data
 
 
-def validate(data):
+PROFILE_FIELDS = {'server_provider': 'provider', 'deployment_profile': 'deployment',
+                  'performance_profile': 'performance', 'server_maintenance_group': 'maintenance',
+                  'server_environment': 'environment'}
+
+
+def validate_metadata(variables, profiles, previous):
+    form_country(variables.get('server_country', ''))
+    for field in ('server_pool', 'server_kind', 'server_location', 'server_hardware'):
+        require(isinstance(variables.get(field, ''), str), f'Invalid {field}.')
+        form_text(variables.get(field, ''))
+    for field, kind in PROFILE_FIELDS.items():
+        value = variables.get(field, '')
+        require(isinstance(value, str) and value == value.strip() and value.isprintable(),
+                f'Invalid {kind} profile.')
+        # Older managed inventories can contain free-form labels. Never
+        # silently replace them, but require registered choices for new ones.
+        changed = previous is not None and value != previous.get(field)
+        if value and profiles is not None and (field == 'server_provider' or changed):
+            require(value in profiles[kind], f'Unknown {kind} profile.')
+
+
+def validate(data, profiles=None, previous_hosts=None):
     names = data['hosts']
     require(len({x.lower() for x in names}) == len(names), 'Duplicate case-insensitive server names.')
     require(not any(MONITORING_CATALOG in v for v in [data['all_vars'], data['ungrouped_vars'],
@@ -274,22 +296,23 @@ def validate(data):
     for name, variables in names.items():
         require(NAME.fullmatch(name) and name not in ('localhost', 'all', 'ungrouped'), 'Invalid or reserved server name.')
         require('server_management' not in variables or monitoring_only(variables), 'Invalid server management mode.')
+        sid = variables.get('server_id')
+        require(isinstance(sid, str) and re.fullmatch(r'[0-9a-f]{32}', sid) and sid not in ids, 'Invalid or duplicate server ID.')
+        ids.add(sid)
+        validate_metadata(variables, profiles, previous_hosts.get(sid, {}) if previous_hosts is not None else None)
         if monitoring_only(variables):
             require(set(variables) <= MONITORING_FIELDS and 'ansible_host' in variables,
                     'Monitoring-only records may contain only non-secret host metadata.')
             require(all(isinstance(value, str) for key, value in variables.items() if key != 'ansible_port'),
                     'Invalid monitoring-only metadata.')
-            form_address(variables['ansible_host'])
             require(not execution_memberships(data, name), 'Monitoring-only servers cannot belong to Ansible execution groups.')
         for key in variables:
             if key not in ('ansible_ssh_private_key_file', 'controller_login_private_key') and SENSITIVE.search(key):
                 value = variables[key]
                 require((key == 'ansible_become_password' and value == BECOME) or (isinstance(value, str) and re.fullmatch(r'\{\{\s*vault_[\w.]+\s*\}\}', value)), 'Move inline credentials to Vault before import.')
-        sid = variables.get('server_id')
-        require(isinstance(sid, str) and re.fullmatch(r'[0-9a-f]{32}', sid) and sid not in ids, 'Invalid or duplicate server ID.')
-        ids.add(sid)
-        # Imported host ranges and unusual connection expressions are deliberately rejected for review.
-        ep = endpoint(variables.get('ansible_host', name), int(variables.get('ansible_port', 22)))
+        address = form_address(variables.get('ansible_host', name))
+        port = form_port(variables.get('ansible_port', 22))
+        ep = (normalized_address(address), port)
         require(ep not in addresses, 'Duplicate SSH endpoint; review aliases before migration.')
         addresses.add(ep)
         if variables.get('controller_key_id'):
@@ -900,7 +923,7 @@ class Manager:
         self.check_source()
         private_read(self.managed)
         data = parse_inventory(self.managed)
-        validate(data)
+        validate(data, self.profiles())
         require(private_read(self.known) == pins(data), 'Trust file differs from inventory. Review before continuing.')
         registered = set(self.named_keys())
         for v in data['hosts'].values():
@@ -920,6 +943,8 @@ class Manager:
         for v in managed_hosts(data).values():
             if str(v.get('server_country', '')).upper() == 'IR' or v.get('deployment_profile') == 'iran_tunnel':
                 v['iran_ip_block_enabled'] = False
+        previous = {v['server_id']: v for v in parse_inventory(self.managed)['hosts'].values()}
+        validate(data, self.profiles(), previous)
         metadata_groups(data)
         # Match the canonical ordering of Ansible's static parser. Rename/add
         # and bulk membership append entries; their insertion order is not state.
