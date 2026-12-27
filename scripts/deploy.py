@@ -43,6 +43,21 @@ def credential(manager, sid, **fields):
     im.local.atomic_bytes(manager.credentials, change[1], 0o600)
 
 
+def watch_health(sample):
+    status = sample.get('status', 'UNKNOWN')
+    # Preserve the audit verbatim. Only tolerate all three absent optional
+    # counters when neither source exists and capacity is actually measured.
+    if status != 'UNKNOWN' or sample.get('conntrack', {}).get('counter_source') != 'unsupported':
+        return status
+    findings = sample.get('findings') or []
+    if not any(f['metric'] == 'conntrack_pct' and f['status'] == 'OK' for f in findings):
+        return status
+    missing = {f['metric'] for f in findings if f['status'] != 'OK'}
+    if missing == {'conntrack_insert_failed', 'conntrack_drop', 'conntrack_early_drop'}:
+        return 'LIMITED'
+    return status
+
+
 class Operation:
     def __init__(self, manager, args, name, host, user, profile, job):
         self.manager, self.args, self.name = manager, args, name
@@ -162,8 +177,10 @@ class Operation:
             if self.args.action == 'watch':
                 self.verify('service')
                 sample = self.audit('watch')
-                self.receipt['health'] = sample.get('status', 'UNKNOWN')
-                require(self.receipt['health'] == 'OK', 'WATCH_REVIEW')
+                self.receipt['health'] = watch_health(sample)
+                if self.receipt['health'] == 'LIMITED':
+                    print(self.name, 'LIMITED: conntrack event counters unavailable')
+                require(self.receipt['health'] in ('OK', 'LIMITED'), 'WATCH_REVIEW')
             if self.args.action == 'tune' or self.args.tune:
                 self.tune()
             self.receipt['outcome'] = 'OK'

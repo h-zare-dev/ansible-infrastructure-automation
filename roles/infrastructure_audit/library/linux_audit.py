@@ -27,6 +27,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess
 import time
 import urllib.request
@@ -96,16 +97,31 @@ def softnet():
         return None
 
 
+CT_COUNTERS = ('insert_failed', 'drop', 'early_drop')
+
+
 def conntrack():
-    text = read('/proc/net/stat/nf_conntrack')
-    if not text:
-        return {}
+    # Unsupported procfs counters are different from malformed or unreadable data.
+    try:
+        text = Path('/proc/net/stat/nf_conntrack').read_text()
+    except FileNotFoundError:
+        tool = shutil.which('conntrack')
+        if not tool:
+            return 'unsupported', {}
+        lines = (command(tool, '-S') or '').splitlines()
+        try:
+            rows = [dict(field.split('=', 1) for field in line.split()) for line in lines]
+            return 'netlink', {key: sum(int(row[key]) for row in rows) for key in CT_COUNTERS if rows}
+        except (ValueError, KeyError):
+            return 'netlink', {}
+    except (OSError, UnicodeError):
+        return 'procfs', {}
     try:
         header, *rows = [line.split() for line in text.splitlines()]
-        return {key: sum(int(row[header.index(key)], 16) for row in rows)
-                for key in ('insert_failed', 'drop', 'early_drop') if key in header and rows}
+        return 'procfs', {key: sum(int(row[header.index(key)], 16) for row in rows)
+                          for key in CT_COUNTERS if key in header and rows}
     except (ValueError, IndexError):
-        return {}
+        return 'procfs', {}
 
 
 def snapshot():
@@ -125,8 +141,9 @@ def snapshot():
                 net[iface.strip()] = [int(x) for x in values.split()]
             except ValueError:
                 pass
+    ct_source, counters = conntrack()
     return {'cpu': cpu, 'net': net, 'tcp': {**protocols('/proc/net/snmp'), **protocols('/proc/net/netstat')},
-            'softnet': softnet(), 'conntrack': conntrack(), 'vm': mapping('/proc/vmstat'), 'time': time.monotonic()}
+            'softnet': softnet(), 'conntrack': counters, 'ct_source': ct_source, 'vm': mapping('/proc/vmstat'), 'time': time.monotonic()}
 
 
 def cpu_usage(a, b):
@@ -255,7 +272,9 @@ def collect(seconds):
         tcp['retransmits_per_100_out_segments'] = None
     soft = {k: delta(a['softnet'][i], b['softnet'][i]) if a['softnet'] and b['softnet'] else None
             for i, k in enumerate(('processed', 'dropped', 'time_squeeze'))}
-    ct = {k: delta(a['conntrack'].get(k), b['conntrack'].get(k)) for k in ('insert_failed', 'drop', 'early_drop')}
+    source = b['ct_source'] if a['ct_source'] == b['ct_source'] else 'changed'
+    ct = {k: delta(a['conntrack'].get(k), b['conntrack'].get(k)) if source != 'changed' else None
+          for k in CT_COUNTERS}
     file_nr = (read('/proc/sys/fs/file-nr') or '').split()
     fd = [int(x) for x in file_nr] if len(file_nr) == 3 and all(x.isdigit() for x in file_nr) else None
     findings = []
@@ -306,7 +325,7 @@ def collect(seconds):
             'kernel': platform.release(), 'os': os_info.get('PRETTY_NAME'), 'virtualization': command('systemd-detect-virt'),
             'logical_cpus': os.cpu_count(), 'cpu_model': model, 'load_average': list(os.getloadavg()), 'cpu': cpu, 'per_core': {k: cpu_usage(a['cpu'].get(k), v) for k, v in b['cpu'].items() if k != 'cpu'},
             'memory': {'total_kib': total, 'available_kib': avail, 'used_pct': used, 'swap_total_kib': mem.get('SwapTotal'), 'swap_free_kib': mem.get('SwapFree')},
-            'pressure_avg10': {k: pressure(k) for k in ('cpu', 'memory', 'io')}, 'conntrack': {'count': current, 'max': maximum, 'used_pct': ct_pct, 'deltas': ct},
+            'pressure_avg10': {k: pressure(k) for k in ('cpu', 'memory', 'io')}, 'conntrack': {'count': current, 'max': maximum, 'used_pct': ct_pct, 'deltas': ct, 'counter_source': source},
             'tcp_deltas': tcp, 'softnet_deltas': soft, 'interfaces': interfaces, 'default_route_interfaces': uplinks, 'sysctl': sysctl,
             'fd_allocated_unused_max': fd, 'uptime_seconds': float(uptime[0]) if uptime else None, 'reboot_required': Path('/run/reboot-required').exists(),
             'services': services, 'container_state_counts': containers, 'resolver_nameserver_count': sum(line.startswith('nameserver ') for line in (read('/etc/resolv.conf') or '').splitlines()) if read('/etc/resolv.conf') is not None else None,

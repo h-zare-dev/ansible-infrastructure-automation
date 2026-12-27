@@ -6,7 +6,7 @@ import re
 def exchange(child, current, recovery):
     # No prompt loop, no fallback account and never send a secret at an unknown prompt.
     sequence = [
-        (r"(?im)^[^:\r\n]*'s password: *$", current),
+        (r"(?im)^\r?[^:\r\n]*'s password: *$", current),
         (r'(?im)^(?:\(current\) UNIX password|Current password): *$', current),
         (r'(?im)^New (?:UNIX )?password: *$', recovery),
         (r'(?im)^Retype new (?:UNIX )?password: *$', recovery),

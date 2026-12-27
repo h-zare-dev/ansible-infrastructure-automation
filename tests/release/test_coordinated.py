@@ -10,10 +10,14 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / d) for d in ('scripts', 'playbooks/operations/library', 'roles/monitoring/library')]
+sys.path[:0] = [str(ROOT / d) for d in ('scripts', 'playbooks/operations/library', 'roles/monitoring/library',
+                                       'roles/infrastructure_audit/library')]
 import deploy
 import initial_password
+import linux_audit as audit
 import noc_snapshot as noc
 import rollout
 
@@ -81,17 +85,82 @@ class Operations(unittest.TestCase):
         self.assertEqual(self.op.receipt['outcome'], 'OK')
         self.assertEqual(self.op.receipt['discovery'], 'DISCOVERY_SYNC_RETRY')
 
+    def test_changed_identity_stops_before_password_probe(self):
+        # Exercise Ansible's SSH error handling, including its no_log censorship.
+        # Only the discovery tasks run, with an inert executable and no network.
+        play = yaml.safe_load((ROOT / 'playbooks/bootstrap-auto.yml').read_text())[0]
+        play.pop('vars_files')
+        stop = next(i for i, t in enumerate(play['tasks']) if t.get('register') == 'bootstrap_auto_password_probe')
+        play['tasks'] = play['tasks'][:stop + 1]
+        path = self.directory / 'probe.yml'
+        path.write_text(yaml.safe_dump([play]))
+        fake = self.directory / 'ssh'
+        fake.write_text("#!/bin/sh\necho '@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!' >&2\n"
+                        "echo 'Host key verification failed.' >&2\nexit 255\n")
+        fake.chmod(0o700)
+        params = dict(ansible_ssh_executable=str(fake), deploy_target='fixture', bootstrap_probe_command='true',
+                      ansible_host_key_checking=True, vault_ansible_password='fixture-only')
+        result = subprocess.run(['ansible-playbook', '-i', 'fixture,', str(path), '-e', json.dumps(params)],
+                                cwd=ROOT, timeout=60, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('HOST_IDENTITY_CHANGED', result.stdout)
+        self.assertNotIn(play['tasks'][-1]['name'], result.stdout)
+        self.assertNotIn('fixture-only', result.stdout + result.stderr)
+
+    def test_conntrack_sources(self):
+        with patch.object(Path, 'read_text', return_value='drop insert_failed early_drop\n01 0a 02\n00 01 00'):
+            self.assertEqual(audit.conntrack(), ('procfs', dict(drop=1, insert_failed=11, early_drop=2)))
+        with patch.object(Path, 'read_text', side_effect=PermissionError()):
+            self.assertEqual(audit.conntrack(), ('procfs', {}))
+        with patch.object(Path, 'read_text', side_effect=FileNotFoundError()), patch.object(audit.shutil, 'which') as which:
+            which.return_value = None
+            self.assertEqual(audit.conntrack(), ('unsupported', {}))
+            which.return_value = '/usr/sbin/conntrack'
+            with patch.object(audit, 'command') as run:
+                run.return_value = 'cpu=0 insert_failed=10 drop=1 early_drop=2\ncpu=1 drop=0 early_drop=3 insert_failed=2'
+                self.assertEqual(audit.conntrack(), ('netlink', dict(drop=1, insert_failed=12, early_drop=5)))
+                run.assert_called_once_with(which.return_value, '-S')
+                for bad in (None, 'cpu=0 drop=1', 'broken'):
+                    run.return_value = bad
+                    self.assertEqual(audit.conntrack(), ('netlink', {}))
+
+    def test_watch_only_tolerates_unsupported_event_counters(self):
+        self.args.action = 'watch'
+        self.op.verify = Mock()
+        report = dict(status='UNKNOWN', conntrack=dict(counter_source='unsupported'),
+                      findings=[dict(metric='conntrack_' + key, status='UNKNOWN') for key in audit.CT_COUNTERS])
+        self.op.audit = Mock(return_value=report)
+        report['findings'].append(dict(metric='conntrack_pct', status='OK'))
+        self.op.execute({})
+        self.assertEqual(self.op.receipt['health'], 'LIMITED')
+        self.assertEqual(report['status'], 'UNKNOWN')
+        for source in ('procfs', 'netlink', 'changed'):
+            report['conntrack']['counter_source'] = source
+            with self.assertRaisesRegex(deploy.Stop, 'WATCH_REVIEW'):
+                self.op.execute({})
+        report['conntrack']['counter_source'] = 'unsupported'
+        for status in ('WARNING', 'CRITICAL', 'UNKNOWN'):
+            report['status'] = status
+            report['findings'][-1]['status'] = status
+            with self.assertRaisesRegex(deploy.Stop, 'WATCH_REVIEW'):
+                self.op.execute({})
+
     def test_expiry_exchange(self):
         prompts = ["root@lab's password: ", 'Current password: ', 'New password: ',
                    'Retype new password: ', 'passwd: password updated successfully\r\n']
-        for interrupt in (None, 'Verification code: ', 'Unknown challenge: ', 'Account locked'):
-            messages = iter(prompts if interrupt is None else [prompts[0], interrupt])
-            def expect(patterns, timeout):
-                msg = next(messages)
-                return next(i for i, pattern in enumerate(patterns) if re.search(pattern, msg))
-            child = Mock(expect=expect)
-            self.assertEqual(initial_password.exchange(child, 'current', 'recovery'), interrupt is None)
-            self.assertEqual(child.sendline.call_count, 1 if interrupt else 4)
+        for prefix in ('', '\r', 'Welcome\r\n\r'):
+            self.check_exchange([prefix + prompts[0], *prompts[1:]], True)
+        for interrupt in ('Verification code: ', 'Unknown challenge: ', 'Account locked'):
+            self.check_exchange(['\r' + prompts[0], interrupt], False)
+
+    def check_exchange(self, prompts, success):
+        messages = iter(prompts)
+        def expect(patterns, timeout):
+            msg = next(messages)
+            return next(i for i, pattern in enumerate(patterns) if re.search(pattern, msg))
+        child = Mock(expect=expect)
+        self.assertEqual(initial_password.exchange(child, 'current', 'recovery'), success)
+        self.assertEqual(child.sendline.call_count, 4 if success else 1)
 
     def test_rotation_stages_real_vault_before_ambiguous_result(self):
         self.manager.vault_file.write_text('fixture-only\n')
