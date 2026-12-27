@@ -373,6 +373,90 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(len(targets), 5)
         self.assertTrue(bundle.allowed('inventory/hosts.managed.yml'))
 
+    def action(self, option, *answers):
+        with mock.patch('builtins.input', side_effect=answers), redirect_stdout(io.StringIO()) as output:
+            self.manager.run_action(option, ui.Terminal())
+        return output.getvalue()
+
+    def test_destination_cancel_staged_and_off_are_quiet(self):
+        with mock.patch.object(self.manager, 'publish_monitoring') as send:
+            with self.assertRaisesRegex(old.BackupError, 'Activate managed'):
+                self.action('monitoring_destination')
+            self.action('9', 'y')
+            self.action('monitoring_destination', '1', '', '')
+            self.assertNotIn(im.DESTINATION, self.manager.load()['all_vars'])
+            self.action('monitoring_destination', '3', 'y')
+            self.action('5', 'node-01', 'renamed', 'y')
+            self.assertEqual(self.manager.load()['all_vars'][im.DESTINATION], {'mode': 'off'})
+            send.assert_not_called()
+
+    def test_destination_remote_retry_uses_latest_committed_inventory(self):
+        self.action('9', 'y')
+        with mock.patch.object(self.manager, 'publish_monitoring', side_effect=[True, subprocess.TimeoutExpired('sync', 45)]) as send:
+            self.action('monitoring_destination', '2', '127.0.0.1', 'noc.example.test', '', '65536', '2222', '../bad', '', 'y')
+            expected = dict(mode='remote', host='noc.example.test', user='monitoring', port=2222,
+                            directory='/opt/monitoring/targets')
+            send.assert_called_once_with(expected)
+            self.action('5', 'node-01', 'ignore', 'n')
+            send.assert_called_once()
+            output = self.action('5', 'node-01', 'renamed', 'y')
+            self.assertIn('Monitoring sync pending', output)
+            self.assertTrue(self.manager.pending.exists())
+            self.assertIn('renamed', self.manager.load()['hosts'])
+            self.assertNotIn('noc.example.test', self.manager.load()['hosts'])
+        reopened = im.Manager(self.directory)
+        with mock.patch.object(reopened, 'publish_monitoring', return_value=True) as send, \
+                mock.patch('builtins.input', return_value='0'), redirect_stdout(io.StringIO()):
+            reopened.menu()
+            send.assert_called_once_with(expected)
+        self.assertFalse(reopened.pending.exists())
+
+    def test_destination_sync_requires_ack_and_selected_yaml(self):
+        result = subprocess.CompletedProcess([], 0, stdout=b'skipped')
+        with mock.patch.object(im.subprocess, 'run', return_value=result) as run, \
+                mock.patch.dict(os.environ, {'ANSIBLE_INVENTORY': 'wrong', 'ANSIBLE_CONFIG': 'wrong'}):
+            config = {'mode': 'local', 'directory': str(self.root)}
+            self.assertFalse(self.manager.publish_monitoring(config))
+            args = run.call_args.args[0]
+            self.assertEqual(args[1:4], ['-i', str(self.manager.managed), 'playbooks/operations/monitoring-targets.yml'])
+            self.assertNotIn('ANSIBLE_INVENTORY', run.call_args.kwargs['env'])
+            self.assertEqual(run.call_args.kwargs['env']['ANSIBLE_CONFIG'], str(ROOT / 'ansible.cfg'))
+            self.assertIs(run.call_args.kwargs['stdin'], subprocess.DEVNULL)
+
+    def test_destination_real_local_on_save_and_standalone(self):
+        self.action('9', 'y')
+        dest = self.root / 'targets' / 'targets.json'
+        output = self.action('monitoring_destination', '1', str(dest.parent), 'y')
+        self.assertIn('Prometheus targets updated', output)
+        old_file = dest.read_bytes()
+        self.action('3', 'external', '2001:db8::44', '', '', '', '', '', '', 'monitoring', '', 'y')
+        self.assertEqual(dest.with_suffix('.json.previous').read_bytes(), old_file)
+        rows = {r['labels']['instance']: r for r in json.loads(dest.read_bytes())}
+        self.assertEqual(rows['external']['targets'], ['[2001:db8::44]:9100'])
+        self.assertEqual(rows['external']['labels']['role'], 'monitoring')
+        self.assertIn('pasarguard', rows)
+        self.action('6', 'external', 'y')
+        self.assertEqual(dest.read_bytes(), old_file)
+        self.action('monitoring_destination', '3', 'y')
+        self.action('6', 'node-01', 'y')
+        self.assertEqual(dest.read_bytes(), old_file)
+
+    def test_destination_remote_uses_only_strict_ssh_no_local_fallback(self):
+        self.action('9', 'y')
+        log = self.root / 'arguments'
+        ssh = self.root / 'ssh'
+        ssh.write_text('#!/bin/sh\necho "$@" >> "$SSH_FIXTURE_LOG"\nexit 255\n')
+        ssh.chmod(0o700)
+        dest = self.root / 'targets' / 'targets.json'
+        with mock.patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ['PATH'], SSH_FIXTURE_LOG=str(log)):
+            output = self.action('monitoring_destination', '2', 'noc.example.test', 'publisher', '2222', str(dest.parent), 'y')
+        self.assertIn('Monitoring sync pending', output)
+        self.assertFalse(dest.exists())
+        args = log.read_text()
+        for value in ('noc.example.test', 'publisher', '2222', 'StrictHostKeyChecking=yes', 'BatchMode=yes'):
+            self.assertIn(value, args)
+        self.assertNotIn('192.0.2.10', args)
+
     def test_monitoring_targets_local_playbook_mixed_and_only(self):
         # End-to-end local playbook (CI's normal runner supports Unix RPC sockets).
         data = self.manager.load()

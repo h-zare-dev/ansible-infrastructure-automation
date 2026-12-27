@@ -1,7 +1,7 @@
 ---
 - name: Publish one complete discovery snapshot
   run_once: true  # noqa: run-once[task]
-  when: monitoring_discovery_mode != 'off'
+  when: controller_monitoring_destination is not defined and monitoring_discovery_mode != 'off'
   tags: [monitoring]
   block:
     - name: Validate discovery mode and destination
@@ -39,3 +39,51 @@
       ansible.builtin.fail:
         msg: DISCOVERY_SYNC_RETRY
       when: monitoring_discovery_strict | bool
+
+- name: Publish the active Inventory Manager catalog
+  when:
+    - controller_monitoring_destination is defined
+    - controller_monitoring_destination.mode != 'off'
+  tags: [monitoring]
+  vars:
+    monitoring_destination: "{{ controller_monitoring_destination }}"
+    monitoring_remote: "{{ monitoring_destination.mode == 'remote' }}"
+    monitoring_discovery_mode: "{{ 'delegated' if monitoring_remote else 'local' }}"
+  block:
+    - name: Check the dedicated publication endpoint
+      ansible.builtin.assert:
+        that:
+          - inventory_hostname == 'localhost'
+          - monitoring_destination.mode in ['local', 'remote']
+          - monitoring_destination.directory is match('^(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$')
+          - not monitoring_remote or 'noc-publisher.invalid' not in groups['all']
+          - not monitoring_remote or monitoring_destination.host is match('^[a-zA-Z0-9:][a-zA-Z0-9.:-]*$')
+          - not monitoring_remote or monitoring_destination.user is match('^[a-zA-Z0-9][a-zA-Z0-9_.-]*$')
+          - not monitoring_remote or 1 <= monitoring_destination.port <= 65535
+
+    # A synthetic delegate keeps the destination out of all execution groups.
+    - name: Write validated targets on the selected Prometheus machine
+      noc_snapshot:
+        path: "{{ monitoring_destination.directory }}/targets.json"
+        records: "{{ lookup('ansible.builtin.template', 'discovery.json.j2') | from_json }}"
+        full: true
+      delegate_to: "{{ 'noc-publisher.invalid' if monitoring_remote else 'localhost' }}"
+      become: false
+      vars:
+        ansible_connection: "{{ 'ssh' if monitoring_remote else 'local' }}"
+        ansible_host: "{{ monitoring_destination.host if monitoring_remote else 'localhost' }}"
+        ansible_user: "{{ monitoring_destination.user | default('monitoring') }}"
+        ansible_port: "{{ monitoring_destination.port | default(22) }}"
+        ansible_become: false
+        ansible_host_key_checking: true
+        ansible_ssh_host_key_checking: true
+        ansible_ssh_args: "-o BatchMode=yes -o StrictHostKeyChecking=yes -o ControlMaster=no -o ControlPath=none -o PreferredAuthentications=publickey"
+      register: monitoring_managed_publication
+      no_log: true
+
+    - name: Acknowledge a completed inventory publication
+      ansible.builtin.debug:
+        msg: MANAGED_TARGETS_PUBLISHED
+      when:
+        - not ansible_check_mode
+        - monitoring_managed_publication.count is defined

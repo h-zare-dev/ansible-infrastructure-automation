@@ -422,7 +422,7 @@ This supports both cases:
 
 `site.yml` is the primary desired-state configuration entry point. It has three logical plays with separate, single-responsibility roles:
 
-1. **All managed servers** — gathers facts once, then runs `ssh_security`, `controller_ssh_config`, `cloudflare_dns`, `hostname`, `dns_resolver`, `base_packages`, `speedtest_cli`, `floatip_manager`, `monitoring`, `ping_control` and `iran_ip_block` in that order. `floatip_manager` is conditional on Hetzner detection. Controller SSH shortcuts and monitoring targets are generated on the controller.
+1. **All managed servers** — gathers facts once, then runs `ssh_security`, `controller_ssh_config`, `cloudflare_dns`, `hostname`, `dns_resolver`, `base_packages`, `speedtest_cli`, `floatip_manager`, `monitoring`, `ping_control` and `iran_ip_block` in that order. `floatip_manager` is conditional on Hetzner detection. Controller SSH shortcuts are generated locally. Monitoring publication follows the selected destination.
 2. **`pasarguard_nodes`** — sets `gather_facts: false` and runs `docker`, `pasarguard`, and `pasarguard_watchdog`, followed by `abuse_firewall` only for hosts also in `abuse_protected`.
 3. **`port_forward_nodes`** — gathers facts and runs only `port_forward_manager` on group members. It installs the forwarding CLI and units without enabling or starting them or applying forwarding rules; existing service states are preserved.
 
@@ -735,13 +735,19 @@ The `monitoring` role installs and starts Prometheus Node Exporter on managed ho
 
 It also generates Prometheus file-service-discovery targets dynamically from the Ansible inventory.
 
-This keeps monitoring discovery aligned with infrastructure state rather than requiring a second manually maintained server list.
+With active managed YAML, open **5 — Inventory Tools → 4 — Monitoring destination**
+once. Choose **Same server** or **Separate server** to publish the complete
+list immediately and after each confirmed server change. Use the normal Add
+Server action once. **Standalone / Off** leaves monitoring independent.
+The destination is the Prometheus host, even if Grafana runs elsewhere.
+Check the [directory, SSH and retry requirements](docs/discovery-v1.md#automatic-file-discovery-on-save)
+before confirming replacement of an existing targets file. Without a choice
+the existing playbook settings apply.
 
 In managed YAML, independently administered servers can be registered as
 [monitoring-only records](#monitoring-only-servers).
 They remain in the Inventory Manager and Prometheus targets, but are never
-Ansible execution hosts and do not require SSH credentials or pins. Select the numbered monitoring group alone in the normal Add/Edit wizard (or bulk group membership). Manual pins are optional for managed YAML; otherwise OpenSSH records the first observed identity and rejects unexpected key changes. Refresh the
-target file without SSH or remote provisioning:
+Ansible execution hosts and do not require SSH credentials or pins. Select the numbered monitoring group alone in the normal Add/Edit wizard (or bulk group membership). Manual pins are optional for managed YAML; otherwise OpenSSH records the first observed identity and rejects unexpected key changes. For an optional manual refresh without provisioning monitored nodes, run the following playbook. Remote publication uses SSH only to the Prometheus host.
 
 ```bash
 # First select and verify the inventory as shown in the Inventory Manager guide.
@@ -919,8 +925,9 @@ Real provider names, addresses, infrastructure details, and credentials should r
 ## Inventory Manager
 
 The interactive Inventory Manager (v1.6.0) is an optional local interface for
-organizing your Ansible inventory. It never SSHes into servers, installs
-software, or deletes provider resources. Classic INI remains supported; managed
+organizing your Ansible inventory. Optional remote publication uses Ansible SSH
+only to the chosen Prometheus destination. Inventory edits never install software
+or delete provider resources. Classic INI remains supported. Managed
 YAML adds structured profiles, named SSH keys, encrypted per-server credentials,
 and a monitoring-only catalog. No Telegram bot is required.
 
@@ -1037,7 +1044,7 @@ staging directory does not change the default of another checkout.
 | **2 — Manage servers** | 1 Add server; 2 Bulk import servers (CSV); 3 Edit server / IP; 4 Rename server; 5 Replace server; 6 Remove server. |
 | **3 — Groups & profiles** | 1 Browse groups; 2 Manage profiles; 3 Bulk group membership. |
 | **4 — SSH & credentials** | 1 SSH Key Management; 2 SSH Trust Management. |
-| **5 — Inventory Tools** | 1 Validate Inventory; 2 Migration & Compatibility (state-aware one-time migration, resume staged YAML, or switch to Classic); 3 Automatic Inventory Selection (persistent default). |
+| **5 — Inventory Tools** | 1 Validate Inventory; 2 Migration & Compatibility (state-aware one-time migration, resume staged YAML, or switch to Classic); 3 Automatic Inventory Selection (persistent default), 4 Monitoring destination (sync on save or standalone). |
 | **0 — Back / Exit** | Return to the parent menu or exit from the main menu. |
 
 Use the displayed numbers. Server and group selections support comma-separated
@@ -1160,8 +1167,7 @@ To return it to managed status, Edit the server, choose execution groups, and
 review its authentication. If a legacy real group already uses the name
 `monitoring`, resolve that conflict before using the reserved catalog group.
 
-After selecting and verifying the managed inventory in your shell, refresh
-Prometheus targets using the controller-only playbook:
+For manual publication only, select and verify the managed inventory in your shell and refresh the Prometheus targets with the following playbook.
 
 ```bash
 ansible-playbook --vault-password-file "$VAULT_PASSWORD_FILE" \

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local interactive inventory, profile and trust management. Never SSH to hosts."""
+"""Manage inventory locally and optionally publish Prometheus targets via Ansible."""
 from __future__ import annotations
 
 import argparse
@@ -46,6 +46,7 @@ META = {'server_id', 'server_provider', 'server_country', 'server_location', 'se
         'server_pool', 'server_maintenance_group', 'server_hardware', 'deployment_profile', 'performance_profile',
         'controller_host_key', 'controller_trust_mode', 'controller_key_id', 'controller_login_private_key',
         'controller_key_name', 'controller_auth_mode'}
+DESTINATION = 'controller_monitoring_destination'
 MONITORING_CATALOG = 'controller_monitoring_only_hosts'
 MONITORING_MODE = 'monitoring_only'
 MONITORING_GROUP = 'monitoring'
@@ -286,12 +287,51 @@ def validate_metadata(variables, profiles, previous):
             require(value in profiles[kind], f'Unknown {kind} profile.')
 
 
+def targets_directory(value):
+    require(isinstance(value, str) and re.fullmatch(r'(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+', value),
+            'Enter an absolute targets directory, for example /opt/monitoring/targets.')
+    return value
+
+
+def publisher_host(value):
+    require('%' not in str(value) and str(value).lower() not in ('localhost', 'localhost.localdomain'),
+            'Use a remote SSH address or alias. For this controller choose Same server.')
+    host = form_address(value)
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    require(not address.is_loopback and not address.is_unspecified, 'Use a remote SSH address.')
+    return host
+
+
+def validate_destination(config):
+    require(isinstance(config, dict) and config.get('mode') in ('local', 'remote', 'off'),
+            'Invalid monitoring destination.')
+    keys = {'mode'}
+    if config['mode'] != 'off':
+        targets_directory(config.get('directory'))
+        keys.add('directory')
+    if config['mode'] == 'remote':
+        keys.update(('host', 'user', 'port'))
+        publisher_host(config.get('host'))
+        require(isinstance(config.get('user'), str) and NAME.fullmatch(config['user']), 'Invalid SSH username.')
+        require(type(config.get('port')) is int, 'Invalid SSH port.')
+        form_port(config['port'])
+    require(set(config) == keys, 'Unexpected monitoring settings.')
+
+
 def validate(data, profiles=None, previous_hosts=None):
     names = data['hosts']
     require(len({x.lower() for x in names}) == len(names), 'Duplicate case-insensitive server names.')
     require(not any(MONITORING_CATALOG in v for v in [data['all_vars'], data['ungrouped_vars'],
                 *(g['vars'] for g in data['groups'].values()), *names.values()]),
             'Reserved monitoring catalog variable cannot be overridden.')
+    if DESTINATION in data['all_vars']:
+        validate_destination(data['all_vars'][DESTINATION])
+    require(not any(DESTINATION in v for v in [data['ungrouped_vars'],
+                *(g['vars'] for g in data['groups'].values()), *names.values()]),
+            'Monitoring destination must be inventory-wide.')
     ids, addresses = set(), set()
     for name, variables in names.items():
         require(NAME.fullmatch(name) and name not in ('localhost', 'all', 'ungrouped'), 'Invalid or reserved server name.')
@@ -498,8 +538,12 @@ def verify_monitoring_effective(data, effective, path, vault_file=None):
     require(not set(catalog).intersection(hv), 'Monitoring-only server is an effective execution target.')
     require(all(v.get(MONITORING_CATALOG, {}) == catalog for v in hv.values()),
             'Effective variables override the monitoring-only catalog.')
-    if catalog:
+    destination = data['all_vars'].get(DESTINATION)
+    require(all(v.get(DESTINATION) == destination for v in hv.values()),
+            'Effective variables override the monitoring destination.')
+    if catalog or destination:
         local_vars = effective_inventory(path, vault_file, host='localhost')
+        require(local_vars.get(DESTINATION) == destination, 'Controller variables override the monitoring destination.')
         require(local_vars.get(MONITORING_CATALOG, {}) == catalog,
                 'Controller-local variables override the monitoring-only catalog.')
 
@@ -671,6 +715,7 @@ class Manager:
         self.managed = self.directory / 'hosts.managed.yml'
         self.source = self.state / 'source.sha256'
         self.active = self.state / 'active'
+        self.pending = self.state / 'monitoring.pending'
         self.selector = self.state / 'default-selector.json'
         self.selector_config = self.directory / 'controller_inventory.yml'
         self.known = self.state / 'known_hosts'
@@ -984,6 +1029,7 @@ class Manager:
         local.require_regular(self.legacy)
         source = self.legacy.read_bytes()
         data = parse_inventory(self.legacy)
+        require(DESTINATION not in data['all_vars'], 'Configure monitoring in Inventory Tools after migration.')
         original = copy.deepcopy(data)
         require(not any(g.startswith(AUTO_PREFIX) for g in data['groups']), 'Reserved metadata groups collide with existing inventory.')
         for variables in data['hosts'].values():
@@ -1471,9 +1517,96 @@ class Manager:
             v['ansible_host'] = name
         return plan
 
+    def configure_monitoring(self, terminal):
+        require(self.migration_state() == 'active', 'Activate managed YAML first. Standalone Grafana needs no Ansible setup.')
+        data = self.load()
+        revision = digest(private_read(self.managed))
+        current = data['all_vars'].get(DESTINATION, {})
+        terminal.note('Current destination: ' + self.monitoring_status(data))
+        mode = terminal.choice([
+            ('1', 'Same server', 'Update the local Prometheus targets directory', 'green', 'local'),
+            ('2', 'Separate server', 'Publish to the Prometheus machine over SSH', 'cyan', 'remote'),
+            ('3', 'Standalone / Off', 'Leave monitoring independent of this inventory', 'yellow', 'off'),
+        ])
+        if not mode:
+            return
+        config = {'mode': mode}
+        if mode == 'remote':
+            terminal.note('Use a trusted SSH key and a verified known_hosts entry. No sudo or password prompts.')
+            config['host'] = field_input(terminal, 'Prometheus SSH host or alias: ', publisher_host)
+            config['user'] = field_input(terminal, 'SSH user [monitoring]: ', lambda x: form_user(x or 'monitoring'))
+            config['port'] = field_input(terminal, 'SSH port [22]: ', lambda x: form_port(x or '22'))
+        if mode != 'off':
+            default = current.get('directory', '/opt/monitoring/targets')
+            config['directory'] = field_input(terminal, f'Targets directory [{default}]: ', lambda x: targets_directory(x or default))
+            target = f"{config['directory']}/targets.json"
+            if mode == 'remote':
+                target = f"{config['user']}@{config['host']} (port {config['port']}) " + target
+            terminal.note(f'Replace {target} with the full inventory now and after saves. Stop any other writer first.', 'yellow')
+        else:
+            terminal.note('Stop publishing. Existing target files will be left in place.')
+        if not confirm(terminal, 'Save monitoring destination?'):
+            terminal.note('Destination unchanged.')
+            return
+        data['all_vars'][DESTINATION] = config
+        self.commit(data, revision)
+        terminal.note('Monitoring destination saved.', 'green')
+        self.sync_monitoring(data, terminal)
+
+    def monitoring_status(self, data):
+        config = data['all_vars'].get(DESTINATION)
+        if not config:
+            return 'Playbook settings (no sync on save)'
+        if config['mode'] == 'off':
+            return 'Standalone / Off'
+        destination = config.get('host', 'Same server')
+        return destination + (' (pending retry)' if self.pending.exists() else ' (sync on save)')
+
+    def publish_monitoring(self, config):
+        # The caller holds the inventory lock. Read the validated YAML directly
+        # so the default inventory selector never waits for the same lock.
+        cmd = ['ansible-playbook', '-i', str(self.managed), 'playbooks/operations/monitoring-targets.yml',
+               '--extra-vars', json.dumps({DESTINATION: config})]
+        if self.vault_file.is_file():
+            cmd.extend(['--vault-password-file', str(self.vault_file.resolve())])
+        env = {k: v for k, v in os.environ.items() if not k.startswith('ANSIBLE_')}
+        env.update(ANSIBLE_CONFIG=str(ROOT / 'ansible.cfg'), ANSIBLE_STDOUT_CALLBACK='default')
+        result = subprocess.run(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=45)
+        return result.returncode == 0 and b'MANAGED_TARGETS_PUBLISHED' in result.stdout
+
+    def sync_monitoring(self, data, terminal):
+        # Post-commit only. Publication failure must never revert credentials,
+        # host changes or the selected destination.
+        config = data['all_vars'].get(DESTINATION)
+        if not config or not self.active.exists():
+            return
+        try:
+            if config['mode'] == 'off':
+                self.pending.unlink(missing_ok=True)
+                return
+            local.atomic_bytes(self.pending, b'pending\n', 0o600)
+            require(private_read(self.active) == b'managed\n', 'Invalid managed selection.')
+            if self.publish_monitoring(config):
+                self.pending.unlink()
+                terminal.note('Prometheus targets updated. Exporter health is checked by Prometheus.', 'green')
+                return
+        except (OSError, local.BackupError, subprocess.SubprocessError, KeyboardInterrupt):
+            pass
+        terminal.note('Inventory saved. Monitoring sync pending. Check the directory, labels and SSH access. '
+                      'Retry on the next save or manager launch.', 'yellow')
+
     def menu(self):
         terminal = ui.Terminal()
         version = ui.project_version(ROOT)
+        if self.pending.exists() and self.active.exists():
+            try:
+                with inventory_lock(self.directory):
+                    if self.pending.exists() and self.active.exists():
+                        self.active_path()
+                        self.sync_monitoring(self.load(), terminal)
+            except (OSError, local.BackupError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+                terminal.note('Monitoring pending. Validate the managed inventory first.', 'yellow')
         page = None
         while True:
             try:
@@ -1569,6 +1702,8 @@ class Manager:
                 rows.append(('YAML state', 'Not imported'))
             else:
                 return rows + [('Inventory status', 'No classic or managed inventory found')]
+            if active:
+                rows.append(('Monitoring', self.monitoring_status(data)))
             pinned = sum(verified_host_identity(v) for v in data['hosts'].values())
             rows += [('Servers', len(data['hosts'])),
                      ('Groups', f"{sum(not g.startswith(AUTO_PREFIX) for g in data['groups'])} functional / "
@@ -1640,6 +1775,7 @@ class Manager:
             self.commit(data, revision)
             local.atomic_bytes(self.active, b'managed\n', 0o600)
             self.report_selection_change(terminal, 'Managed YAML selected.')
+            self.sync_monitoring(data, terminal)
         else:
             terminal.note('Selection unchanged.', 'yellow')
             if review:
@@ -1666,6 +1802,9 @@ class Manager:
             data = self.load()
             self.validate_managed(data)
             terminal.note(f'Validated managed YAML inventory; hosts: {len(data["hosts"])}', 'green')
+            return
+        if option == 'monitoring_destination':
+            self.configure_monitoring(terminal)
             return
         if option == 'default_selector':
             self.manage_default_selection(terminal)
@@ -1919,6 +2058,7 @@ class Manager:
                     dest.rename(src)
                 raise
             terminal.note('Inventory change saved and validated.', 'green')
+            self.sync_monitoring(data, terminal)
         else:
             terminal.note('Inventory unchanged.', 'yellow')
 
