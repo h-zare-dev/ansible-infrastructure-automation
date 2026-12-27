@@ -41,12 +41,11 @@
       when: monitoring_discovery_strict | bool
 
 - name: Publish the active Inventory Manager catalog
-  when:
-    - controller_monitoring_destination is defined
-    - controller_monitoring_destination.mode != 'off'
+  when: monitoring_destination.mode != 'off'
   tags: [monitoring]
   vars:
-    monitoring_destination: "{{ controller_monitoring_destination }}"
+    # Ansible can resolve delegate_to before evaluating a task's condition.
+    monitoring_destination: "{{ controller_monitoring_destination | default({'mode': 'off'}) }}"
     monitoring_remote: "{{ monitoring_destination.mode == 'remote' }}"
     monitoring_discovery_mode: "{{ 'delegated' if monitoring_remote else 'local' }}"
   block:
