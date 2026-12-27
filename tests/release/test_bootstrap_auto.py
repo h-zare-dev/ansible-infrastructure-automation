@@ -171,9 +171,14 @@ class BootstrapPlaybookContracts(unittest.TestCase):
         self.assertFalse(config["become"])
 
         # Cloudflare writes remain independently scoped to each host's A record.
-        cloudflare = load("roles/cloudflare_dns/tasks/main.yml")[0][
-            "community.general.cloudflare_dns"
-        ]
+        dns_tasks = load("roles/cloudflare_dns/tasks/main.yml")
+        writes = [task for task in dns_tasks if "community.general.cloudflare_dns" in task]
+        self.assertEqual(len(writes), 1)
+        self.assertIn("ansible.builtin.assert", dns_tasks[0])
+        self.assertEqual(writes[0]["delegate_to"], "localhost")
+        self.assertTrue(writes[0]["no_log"])
+        self.assertIn("disabled", str(writes[0]["when"]))
+        cloudflare = writes[0]["community.general.cloudflare_dns"]
         self.assertIn("inventory_hostname", cloudflare["record"])
         self.assertTrue(cloudflare["solo"])
 
