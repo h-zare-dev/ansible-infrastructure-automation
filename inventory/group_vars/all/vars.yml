@@ -18,6 +18,10 @@ ping_action: allow
 # Iran IP blocking applies only to pasarguard_nodes or port_forward_nodes.
 # Set false in host_vars to exempt a specific host, including tunnel endpoints.
 iran_ip_block_enabled: true
+# Optional global IPv4/IPv6 addresses or CIDRs exempted from outbound blocking.
+# Define real peer/tunnel endpoints only in private inventory vars:
+# iran_ip_block_allowlist:
+#   - 192.0.2.10/32
 
 # Adaptive Optimize is explicitly selected per canary in host_vars:
 # optimization_mode: report

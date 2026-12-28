@@ -11,6 +11,7 @@ import urllib.request
 
 STATE = Path("/var/lib/ansible-iran-ip-block")
 CACHE = STATE / "networks.json"
+ALLOWLIST = STATE / "allowlist.txt"
 TABLE = "ansible_iran_block"
 SOURCES = (
     ("https://raw.githubusercontent.com/Kiya6955/Abuse-Defender/main/lists/geo/ir-v4.txt",
@@ -56,10 +57,48 @@ def exists():
                for item in json.loads(result.stdout)["nftables"])
 
 
-def render(data, present):
+def read_allowlist():
+    if not ALLOWLIST.exists():
+        return ([], [])
+    v4 = []
+    v6 = []
+    for line in ALLOWLIST.read_text(encoding="utf-8").splitlines():
+        value = line.partition("#")[0].strip()
+        if not value:
+            continue
+        net = ipaddress.ip_network(value, strict=False)
+        if not net.is_global or net.prefixlen < (8 if net.version == 4 else 16):
+            raise ValueError(f"Unexpected allowlist network: {value}")
+        (v4 if net.version == 4 else v6).append(net)
+    return (
+        [str(net) for net in ipaddress.collapse_addresses(v4)],
+        [str(net) for net in ipaddress.collapse_addresses(v6)],
+    )
+
+
+def render(data, present, allow=None):
+    allow = read_allowlist() if allow is None else allow
     prefix = f"delete table inet {TABLE}\n" if present else ""
+    allow_sets = []
+    allow_rules = []
+    if allow[0]:
+        allow_sets.append(f"""    set allow_ipv4 {{
+        type ipv4_addr
+        flags interval
+        elements = {{ {', '.join(allow[0])} }}
+    }}""")
+        allow_rules.append("        ip daddr @allow_ipv4 return")
+    if allow[1]:
+        allow_sets.append(f"""    set allow_ipv6 {{
+        type ipv6_addr
+        flags interval
+        elements = {{ {', '.join(allow[1])} }}
+    }}""")
+        allow_rules.append("        ip6 daddr @allow_ipv6 return")
+    sets_block = ("\n".join(allow_sets) + "\n") if allow_sets else ""
+    rules_block = ("\n".join(allow_rules) + "\n") if allow_rules else ""
     return prefix + f"""table inet {TABLE} {{
-    set iran_ipv4 {{
+{sets_block}    set iran_ipv4 {{
         type ipv4_addr
         flags interval
         elements = {{ {', '.join(data[0])} }}
@@ -72,7 +111,7 @@ def render(data, present):
     chain output {{
         type filter hook output priority -5; policy accept;
         ct direction reply return
-        ip daddr @iran_ipv4 drop
+{rules_block}        ip daddr @iran_ipv4 drop
         ip6 daddr @iran_ipv6 drop
     }}
 }}
@@ -86,14 +125,47 @@ def read_cache():
     return [parse("\n".join(items), version, minimum=1) for items, version in zip(data, (4, 6), strict=True)]
 
 
+def live_allow_set(name, version):
+    result = nft("-j", "list", "set", "inet", TABLE, name)
+    if result.returncode != 0:
+        return []
+    nets = []
+    for item in json.loads(result.stdout).get("nftables", []):
+        for entry in item.get("set", {}).get("elem", []):
+            if isinstance(entry, str):
+                nets.append(ipaddress.ip_network(entry, strict=False))
+            elif isinstance(entry, dict) and "prefix" in entry:
+                prefix = entry["prefix"]
+                nets.append(ipaddress.ip_network(f"{prefix['addr']}/{prefix['len']}", strict=False))
+            elif isinstance(entry, dict) and "range" in entry:
+                start = ipaddress.ip_address(entry["range"][0])
+                end = ipaddress.ip_address(entry["range"][1])
+                nets.extend(ipaddress.summarize_address_range(start, end))
+    return [str(net) for net in ipaddress.collapse_addresses(n for n in nets if n.version == version)]
+
+
 def apply(data, old, present):
+    allow = read_allowlist()
     if data == old and present:
         # Reconcile the live table if another firewall service removed or changed it.
         result = nft("-s", "list", "table", "inet", TABLE, check=True)
+        allow_v4_ok = (not allow[0] and "ip daddr @allow_ipv4 return" not in result.stdout) or (
+            bool(allow[0]) and "ip daddr @allow_ipv4 return" in result.stdout
+            and live_allow_set("allow_ipv4", 4) == allow[0]
+        )
+        allow_v6_ok = (not allow[1] and "ip6 daddr @allow_ipv6 return" not in result.stdout) or (
+            bool(allow[1]) and "ip6 daddr @allow_ipv6 return" in result.stdout
+            and live_allow_set("allow_ipv6", 6) == allow[1]
+        )
         # Replacing an unchanged table is unnecessary in normal operation.
-        if all(token in result.stdout for token in ("iran_ipv4", "iran_ipv6", "ct direction reply", "ip daddr @iran_ipv4 drop", "ip6 daddr @iran_ipv6 drop")):
+        if allow_v4_ok and allow_v6_ok and all(
+            token in result.stdout for token in (
+                "iran_ipv4", "iran_ipv6", "ct direction reply",
+                "ip daddr @iran_ipv4 drop", "ip6 daddr @iran_ipv6 drop",
+            )
+        ):
             return False
-    rules = render(data, present)
+    rules = render(data, present, allow)
     nft("-c", "-f", "-", input=rules, check=True)
     nft("-f", "-", input=rules, check=True)
     return True

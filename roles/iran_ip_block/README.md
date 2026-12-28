@@ -9,6 +9,11 @@ Iran-based server or GRE endpoint). Uses Abuse Defender country lists, then IPve
 IPdeny as fallback pairs. Refreshes daily and restores a validated local
 cache at boot. Never modifies the abuse or port forward manager tables.
 Only host OUTPUT is filtered; reply-direction connections are exempt.
+Set `iran_ip_block_allowlist` to a list of global IPv4 or IPv6
+addresses/CIDRs in private host/group vars to exempt specific peers or
+ranges (for example a tunnel endpoint) without disabling country-wide
+blocking. Entries are written to `/var/lib/ansible-iran-ip-block/allowlist.txt`
+and preserved across boot restores and daily list updates.
 Bridge-forwarded containers and encrypted tunnels are not covered.
 This is IP-based, not a domain blacklist. No monitoring is installed.
 

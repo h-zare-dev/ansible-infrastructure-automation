@@ -595,7 +595,11 @@ See [`docs/native-vpn-optimization.md`](docs/native-vpn-optimization.md) for the
 Hosts outside both groups automatically disable any previously installed
 Iran IP block table and update timer. Set `iran_ip_block_enabled: false`
 in host-specific inventory variables to exempt a host in either group,
-including an Iran-based server or GRE endpoint. Ping Control is independent.
+including an Iran-based server or GRE endpoint. To keep blocking enabled while
+exempting specific peer IPs or CIDRs (for example a tunnel endpoint), set
+`iran_ip_block_allowlist` in private host or group variables (persisted to
+`/var/lib/ansible-iran-ip-block/allowlist.txt` across daily updates and boot
+restores). Ping Control is independent.
 
 ## ICMP / Ping Control
 
