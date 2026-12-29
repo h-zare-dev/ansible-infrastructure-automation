@@ -20,7 +20,7 @@ verify_collections() {
       '$1 == expected_name && $2 == expected_version { found = 1 } END { exit !found }' \
       <<<"$installed"; then
       echo "ERROR: expected collection is missing or has the wrong version: $name $version" >&2
-      printf '%s\\n' "$installed" >&2
+      printf '%s\n' "$installed" >&2
       return 1
     fi
   done <<'COLLECTIONS'
