@@ -1,6 +1,6 @@
 # Infrastructure Foundation (v1.6.0)
 
-This delivery groups A0 (1.4), A1 (1.5) and A2 (1.6) into the v1.6.0 release. See GitHub Releases for publication status. Ansible Classic remains usable with the existing INI and playbooks. Inventory selection, trust migration and new security behavior are opt-in. No production host is contacted by the inventory manager, installer, backup or restore. Automatic username discovery, forced password changes, unified deployment and Telegram control are later milestones.
+This delivery groups A0 (1.4), A1 (1.5) and A2 (1.6) into the v1.6.0 release. See GitHub Releases for publication status. Ansible Classic remains usable with the existing INI and playbooks. Inventory selection, trust migration and new security behavior are opt-in. Inventory edits are local unless the operator enables publication to a separate Prometheus host. Automatic username discovery, forced password changes, unified deployment and Telegram control are later milestones.
 
 ## A0 · Linux audit
 
@@ -106,7 +106,7 @@ required; narrow terminals use a stacked layout, and redirected streams or
 | 2 — Manage servers | Add, bulk CSV import, edit IP/metadata, rename, replace or remove. Existing servers can be selected by number or name. Select monitoring in the normal Add/Edit group list for independent monitoring targets. |
 | 3 — Groups & profiles | Browse direct members and child groups, create provider/deployment/performance/maintenance/environment profiles, edit deployment suggestions, change membership in bulk. |
 | 4 — SSH & credentials | SSH Key Management lists registered key types and assignment counts, with Import/Rename/Replace/Remove. SSH Trust Management displays the automatic policy and provides optional Manual Verification (single or bulk). Authentication selection lives in Add/Edit Server. |
-| 5 — Inventory Tools | Validate Inventory independently, or open Migration & Compatibility. The wizard imports only if necessary, validates and previews YAML, then asks whether to activate. An active selection shows Switch to Classic instead. Enable or disable Automatic Inventory Selection independently. Manual SSH pins remain optional. |
+| 5 — Inventory Tools | Validate Inventory independently, or open Migration & Compatibility. The wizard imports only if necessary, validates and previews YAML, then asks whether to activate. An active selection shows Switch to Classic instead. Enable or disable Automatic Inventory Selection independently. Choose the [monitoring destination](discovery-v1.md#automatic-file-discovery-on-save) once for sync on save. Manual SSH pins remain optional. |
 | 0 — Back / Exit | Return to the parent menu, or exit at the main menu. |
 
 Changes are previewed and explicitly confirmed with `[y/N]` (Enter or n cancels, y confirms); IDs are immutable except Replace.
@@ -201,8 +201,7 @@ be used. **Classic INI is unchanged and does not implement these exclusions.**
 The manager's list includes both modes, but
 `ansible-inventory --graph` intentionally contains only executable hosts.
 
-To regenerate the Prometheus file-discovery targets without running site or SSH
-on any server, use the same selected inventory:
+For an optional manual refresh, use the same selected inventory. Remote publication only needs SSH to the Prometheus destination.
 
 ```bash
 # First select and verify the inventory as shown in the README.
@@ -210,9 +209,7 @@ ansible-playbook playbooks/operations/monitoring-targets.yml
 ```
 
 Append your usual Vault password-file option if your inventory requires it.
-This controller-only play also works if all entries are monitoring-only. The
-existing monitoring role in site still generates the combined targets during
-ordinary managed runs. The detached server must already expose its own Node
+This play also works if all entries are monitoring-only. Site publishes targets only when no Inventory Manager destination policy is configured. The detached server must already expose its own Node
 Exporter on the configured exporter port (default 9100), reachable from
 Prometheus; this operation does not install or configure it or change its firewall.
 

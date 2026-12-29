@@ -2,7 +2,27 @@
 
 Optional interoperable interface. Each project ships this specification locally and tests using fixtures. No cross-repository imports, shared database, credentials or synchronous deployment dependency.
 
-Standalone mode uses file_sd_configs with a local JSON file. Integrated mode uses an authenticated private HTTPS GET /api/v1/discovery/node-exporters with a suggested 60-second refresh. A producer returns a complete JSON array, HTTP 200 and application/json. No write operation or command execution is exposed. Example:
+## Automatic file discovery on save
+
+For active managed YAML, choose **Inventory Tools → Monitoring destination** once. Choose based on where Prometheus reads its file, even if the Grafana web UI runs elsewhere.
+
+| Choice | What happens when you save a server |
+| --- | --- |
+| Same server | Ansible publishes directly to the controller's local targets directory. |
+| Separate server | Ansible writes to the Prometheus machine via key-only SSH. It need not appear in the server list. |
+| Standalone / Off | No publication from this managed inventory. Existing files are left untouched. A standalone Grafana/Prometheus installation needs no Ansible configuration. |
+
+Select the host-side directory mounted as the Prometheus targets directory, normally `/opt/monitoring/targets`. In remote mode provide the SSH host or alias, user and port. Prepare a dedicated account with Python 3 and write access to this directory. Configure its login key in the controller's OpenSSH configuration or agent and verify the host key independently in known_hosts. The publisher uses strict host verification, no interactive passwords and no sudo. The inventory stores only the destination settings. Do not select a monitored node as the destination unless it actually hosts Prometheus.
+
+**Before confirming**, back up any hand-maintained targets and stop other writers for this file, including the optional API consumer. Confirmation publishes the complete list immediately. Changes replace the entire file atomically and retain one `.previous` copy. New settings supersede playbook discovery defaults for this managed inventory. Site still provisions exporters and skips its own file write. Without a selection the original playbook behavior continues, including development installations with discovery disabled. Classic and staged inventories do not trigger sync on save. Switching to Classic restores its separate playbook policy. Changing destinations leaves the old file untouched.
+
+Use the usual Add/Edit Server, CSV import, group changes, rename, replace or remove action. Each confirmed server change publishes one full snapshot with seven labels, including monitoring-only records. The existing local panel default is retained on the same server and omitted remotely unless configured. Set `monitoring_panel_address` to an empty string to omit the panel entirely. No second registration, web service, polling client or reload is required. Prometheus needs network access to each exporter. Until it is running and accessible a newly published target can be DOWN.
+
+Failed publication leaves the committed inventory in place. The manager displays **pending retry** and retries the latest inventory on the next launch or confirmed server change. There is no timer. Check SSH trust, permissions, the mounted directory, duplicate endpoints and label validity. An empty snapshot is rejected to preserve the last good list. Reconfirm the destination to republish after external changes. The success message confirms the file write only. Inspect the Prometheus Targets view for scrape health.
+
+## Optional API compatibility
+
+Standalone mode uses file_sd_configs with a local JSON file. The optional API mode uses an authenticated private HTTPS GET /api/v1/discovery/node-exporters with a suggested 60-second refresh. A producer returns a complete JSON array, HTTP 200 and application/json. No write operation or command execution is exposed. Example:
 
 ```json
 [{"targets":["192.0.2.10:9100"],"labels":{"server_id":"demo-01","instance":"demo-node","provider":"lab","country":"de","role":"linux","pool":"lab-a","environment":"lab"}}]

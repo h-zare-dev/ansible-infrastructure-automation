@@ -17,3 +17,4 @@
 
 - name: Reconcile controller monitoring targets
   ansible.builtin.import_tasks: targets.yml
+  when: controller_monitoring_destination is not defined

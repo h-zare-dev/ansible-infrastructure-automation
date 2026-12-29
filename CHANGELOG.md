@@ -6,6 +6,10 @@ The project follows Semantic Versioning for published releases.
 
 ## [Unreleased]
 
+### Monitoring
+
+- Choose local, separate SSH or standalone monitoring once in Inventory Tools. Integrated managed inventories publish Prometheus file discovery automatically on server saves and retry pending changes at the next launch or save.
+
 ### Development qualification fixes
 
 - Scope SSH pipelining and bounded transport retries to direct Site and Optimize plays.
