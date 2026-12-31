@@ -32,6 +32,27 @@
     - {src: iran-ip-block-update.timer, dest: /etc/systemd/system/iran-ip-block-update.timer, mode: '0644'}
   when: (iran_ip_block_enabled | bool) and (('pasarguard_nodes' in group_names) or ('port_forward_nodes' in group_names))
 
+- name: Validate Iran IP block allowlist variable
+  ansible.builtin.assert:
+    that:
+      - iran_ip_block_allowlist is iterable
+      - iran_ip_block_allowlist is not string
+      - iran_ip_block_allowlist is not mapping
+    fail_msg: iran_ip_block_allowlist must be a list of global IPv4 or IPv6 addresses/CIDRs.
+  when: (iran_ip_block_enabled | bool) and (('pasarguard_nodes' in group_names) or ('port_forward_nodes' in group_names))
+
+- name: Manage Iran IP block allowlist
+  ansible.builtin.copy:
+    dest: /var/lib/ansible-iran-ip-block/allowlist.txt
+    owner: root
+    group: root
+    mode: '0600'
+    content: >-
+      {{ (['# Managed by Ansible (iran_ip_block_allowlist).']
+      + (iran_ip_block_allowlist | list))
+      | join('\n') + '\n' }}
+  when: (iran_ip_block_enabled | bool) and (('pasarguard_nodes' in group_names) or ('port_forward_nodes' in group_names))
+
 - name: Reconcile Iran IP block policy
   when: not ansible_check_mode
   block:
