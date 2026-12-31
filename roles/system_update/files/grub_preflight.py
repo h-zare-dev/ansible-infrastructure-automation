@@ -38,7 +38,7 @@ def decision(
     if valid_current and not empty:
         return {"action": "keep", "reason": "existing whole-disk GRUB target is valid"}
     if valid_current and empty:
-        return {"action": "preseed", "device": current, "reason": "clear stale skip-install answer"}
+        return {"action": "preseed", "device": current, "reason": "clear missing or stale skip-install answer"}
     if not candidate:
         return {"action": "block", "reason": "cannot resolve /boot to one physical disk"}
     if disk_count != 1:
@@ -62,15 +62,23 @@ def is_whole_disk(device: str) -> bool:
         return False
 
 
-def read_debconf(question: str) -> str:
-    response = run(
-        "debconf-communicate", "grub-pc",
-        input_text=f"GET {question}\n",
+def read_debconf(question: str) -> str | None:
+    """Return None only for a confirmed absent debconf question."""
+    result = subprocess.run(
+        ("debconf-communicate", "grub-pc"),
+        input=f"GET {question}\n", text=True, capture_output=True, check=False,
+        env={**os.environ, "LC_ALL": "C", "DEBIAN_FRONTEND": "noninteractive"},
     )
-    line = response.splitlines()[-1] if response else ""
-    if not line.startswith("0"):
-        raise ValueError(f"debconf GET {question} failed: {line}")
-    return line[2:] if line.startswith("0 ") else ""
+    response = result.stdout.rstrip("\r\n")
+    if result.returncode == 10 and response == f"10 {question} doesn't exist":
+        return None
+    if result.returncode == 0:
+        if response == "0":
+            return ""
+        if response.startswith("0 ") and "\n" not in response:
+            return response[2:].strip()
+    detail = response or result.stderr.strip() or "no response"
+    raise ValueError(f"debconf GET {question} failed (exit {result.returncode}): {detail}")
 
 
 def preferred_device_id(disk: str) -> str:
@@ -131,9 +139,9 @@ def main() -> int:
             if not installed:
                 result = decision(uefi=False, grub_pc_installed=False)
             else:
-                current = read_debconf("grub-pc/install_devices")
+                current = read_debconf("grub-pc/install_devices") or ""
                 empty_value = read_debconf("grub-pc/install_devices_empty")
-                if empty_value not in ("", "true", "false"):
+                if empty_value not in (None, "", "true", "false"):
                     raise ValueError("unexpected GRUB skip-install debconf value")
                 selected = [s.strip() for s in current.split(",") if s.strip()]
                 valid = bool(selected) and all(is_whole_disk(s) for s in selected)
@@ -141,13 +149,13 @@ def main() -> int:
                     # Preserve a valid multi-device selection verbatim.
                     result = decision(
                         uefi=False, grub_pc_installed=True,
-                        current=current, empty=empty_value == "true",
+                        current=current, empty=empty_value in (None, "true"),
                         valid_current=True,
                     )
                 else:
                     result = decision(
                         uefi=False, grub_pc_installed=True,
-                        current=current, empty=empty_value == "true",
+                        current=current, empty=empty_value in (None, "true"),
                         **discover_candidate(),
                     )
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:

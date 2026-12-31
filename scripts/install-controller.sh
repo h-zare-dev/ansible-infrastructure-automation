@@ -54,7 +54,7 @@ if [[ ! -x "$venv/bin/python" ]]; then
   python3 -m venv "$venv"
 fi
 "$venv/bin/python" -m pip install --disable-pip-version-check "ansible-core==2.21.5"
-"$venv/bin/ansible-galaxy" collection install -r "$repository_dir/requirements.yml"
+"$venv/bin/python" "$repository_dir/scripts/controller_collections.py" "$venv/bin/ansible-galaxy"
 
 # Make the ordinary ansible-playbook command work in new login sessions.
 # Never overwrite an administrator-provided executable or existing link.
