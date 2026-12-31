@@ -36,6 +36,30 @@
     - not ansible_check_mode
     - system_update_grub_preflight.action == 'preseed'
 
+- name: Verify corrected BIOS GRUB debconf settings before APT changes
+  ansible.builtin.command:
+    cmd: debconf-communicate grub-pc
+    stdin: |
+      GET grub-pc/install_devices
+      GET grub-pc/install_devices_disks_changed
+      GET grub-pc/install_devices_empty
+  environment:
+    LC_ALL: C
+    DEBIAN_FRONTEND: noninteractive
+  register: system_update_grub_debconf_verify
+  changed_when: false
+  failed_when: >-
+    system_update_grub_debconf_verify.rc != 0 or
+    system_update_grub_debconf_verify.stdout_lines != [
+      '0 ' ~ system_update_grub_preflight.device,
+      '0 ' ~ system_update_grub_preflight.device,
+      '0 false'
+    ]
+  when:
+    - system_update_grub_preflight_enabled | bool
+    - not ansible_check_mode
+    - system_update_grub_preflight.action == 'preseed'
+
 - name: Update APT package cache
   ansible.builtin.apt:
     lock_timeout: 300
